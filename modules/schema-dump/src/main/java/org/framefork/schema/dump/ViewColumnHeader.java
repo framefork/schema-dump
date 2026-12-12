@@ -3,6 +3,7 @@ package org.framefork.schema.dump;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import org.framefork.schema.dump.format.ColumnAnnotation;
 
 /**
  * The comment lines above a {@code CREATE VIEW} that declare the view's column types, which the database derives from the select and no DDL syntax
@@ -23,7 +24,7 @@ public final class ViewColumnHeader
 {
 
     /** The line prefix that marks a view column declaration. */
-    public static final String MARKER = "-- @column ";
+    public static final String MARKER = ColumnAnnotation.MARKER;
 
     private ViewColumnHeader()
     {

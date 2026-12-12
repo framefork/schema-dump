@@ -17,11 +17,11 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import org.framefork.schema.dump.DumpMode;
-import org.framefork.schema.dump.DumpOptions;
-import org.framefork.schema.dump.SchemaDumper;
-import org.framefork.schema.dump.ViewColumnHeader;
-import org.framefork.schema.dump.postgres.PostgresSchemaDumper;
+import org.framefork.schema.dump.CodeMode;
+import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.SchemaLoader;
+import org.framefork.schema.dump.SchemaRenderer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -49,10 +49,6 @@ abstract class PostgresGoldenSuite
 
     private static final Pattern FIXTURE_SCHEMAS = Pattern.compile("^-- schemas: (.+)$", Pattern.MULTILINE);
 
-    private static final String EXTENSION_OBJECTS = "postgres.extensionObjects";
-
-    private final SchemaDumper dumper = new PostgresSchemaDumper();
-
     private PostgreSQLContainer container;
 
     /** The image to test, pinned to a patch version. */
@@ -66,24 +62,31 @@ abstract class PostgresGoldenSuite
     }
 
     /**
-     * One dump.
+     * One dump: a load and a render.
      *
      * @param fixture the fixture, the database and the directory of the golden file
      * @param optionsId names the options, the golden file
-     * @param connectionSchema the schema the connection sets before the dump, or null to set none
+     * @param connectionSchema the schema the connection sets before the load, or null to set none
      */
-    record Case(String fixture, String optionsId, DumpOptions options, @Nullable String connectionSchema)
+    record Case(String fixture, String optionsId, LoadOptions load, RenderOptions render, @Nullable String connectionSchema)
     {
     }
 
-    /** How much of the code a dump holds, as each mode of views and each of routines. */
-    private record Modes(String id, DumpMode views, DumpMode routines)
+    /** How much of the code a dump holds, as each mode of views and each of routines, with a column annotation above every view. */
+    private record Modes(String id, CodeMode views, CodeMode routines)
     {
+
+        static final Modes SIGNATURES = new Modes("signatures", CodeMode.SIGNATURES, CodeMode.SIGNATURES);
+        static final Modes FULL = new Modes("full", CodeMode.FULL, CodeMode.FULL);
 
         static List<Modes> all()
         {
-            return List.of(new Modes("signatures", DumpMode.SIGNATURES, DumpMode.SIGNATURES), new Modes("full", DumpMode.FULL, DumpMode.FULL),
-                new Modes("views-none", DumpMode.NONE, DumpMode.SIGNATURES), new Modes("routines-none", DumpMode.SIGNATURES, DumpMode.NONE));
+            return List.of(SIGNATURES, FULL, new Modes("views-none", CodeMode.NONE, CodeMode.SIGNATURES), new Modes("routines-none", CodeMode.SIGNATURES, CodeMode.NONE));
+        }
+
+        RenderOptions render()
+        {
+            return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).build();
         }
     }
 
@@ -93,26 +96,28 @@ abstract class PostgresGoldenSuite
         List<Case> cases = new ArrayList<>();
         for (String fixture : allFixtures()) {
             for (Modes modes : Modes.all()) {
-                cases.add(of(fixture, modes.id(), options(fixture, modes)));
+                cases.add(of(fixture, modes.id(), load(fixture), modes));
             }
-            cases.add(of(fixture, "full_extension-objects", options(fixture, Modes.all().get(1)).dialectOption(EXTENSION_OBJECTS, "true")));
+            cases.add(of(fixture, "full_extension-objects", load(fixture).extensionObjects(true), Modes.FULL));
         }
         for (Modes modes : Modes.all()) {
-            if (!modes.id().equals("full")) {
-                cases.add(of("extensions", modes.id() + "_extension-objects", options("extensions", modes).dialectOption(EXTENSION_OBJECTS, "true")));
+            if (!modes.equals(Modes.FULL)) {
+                cases.add(of("extensions", modes.id() + "_extension-objects", load("extensions").extensionObjects(true), modes));
             }
         }
-        cases.add(of("extensions", "full_extension-objects-false", options("extensions", Modes.all().get(1)).dialectOption(EXTENSION_OBJECTS, "false")));
-        cases.add(of("views", "header-never", DumpOptions.builder().schemas(schemas("views")).viewColumnHeader(ViewColumnHeader.Mode.NEVER)));
-        cases.add(of("constraints", "signatures_excludes-customer", signatures("constraints").excludes("app\\.customer")));
-        cases.add(of("sequences", "signatures_excludes-serials-shared-1-own-seq", signatures("sequences").excludes("app\\.(serials|shared_1|own_seq)")));
-        cases.add(of("types", "signatures_excludes-state-amount-address-over-checked-day-counter", signatures("types").excludes("app\\.(state|amount|address|over_checked|day|counter)")));
+        cases.add(of("extensions", "full_extension-objects-false", load("extensions").extensionObjects(false), Modes.FULL));
+        cases.add(new Case("views", "header-never", load("views").build(), RenderOptions.builder().views(CodeMode.FULL).routines(CodeMode.SIGNATURES).build(), null));
+        cases.add(of("constraints", "signatures_excludes-customer", load("constraints").excludes("app\\.customer"), Modes.SIGNATURES));
+        cases.add(of("sequences", "signatures_excludes-serials-shared-1-own-seq", load("sequences").excludes("app\\.(serials|shared_1|own_seq)"), Modes.SIGNATURES));
+        cases.add(of("types", "signatures_excludes-state-amount-address-over-checked-day-counter", load("types").excludes("app\\.(state|amount|address|over_checked|day|counter)"),
+            Modes.SIGNATURES));
         cases.add(of("routines", "signatures_excludes-over-over-rows-customers-span-reported-customer-view-state",
-            signatures("routines").excludes("app\\.(over|over_rows|customers|span|reported|customer_view|state)")));
+            load("routines").excludes("app\\.(over|over_rows|customers|span|reported|customer_view|state)"), Modes.SIGNATURES));
         cases.add(of("routines", "signatures_excludes-spans-address-customer-and-reporting-ids-multirange",
-            signatures("routines").excludes("app\\.(spans|address|customer)|app_reporting\\.ids_multirange")));
-        cases.add(of("routines", "signatures_excludes-reporting-ids-over-and-mixed-reported-multi", signatures("routines").excludes("app_reporting\\.(ids|over)|app\\.(mixed|reported_multi)")));
-        cases.add(new Case("sequences", "connection-schema-app-reporting", DumpOptions.defaults(), "app_reporting"));
+            load("routines").excludes("app\\.(spans|address|customer)|app_reporting\\.ids_multirange"), Modes.SIGNATURES));
+        cases.add(of("routines", "signatures_excludes-reporting-ids-over-and-mixed-reported-multi", load("routines").excludes("app_reporting\\.(ids|over)|app\\.(mixed|reported_multi)"),
+            Modes.SIGNATURES));
+        cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.defaults(), Modes.SIGNATURES.render(), "app_reporting"));
         return cases;
     }
 
@@ -121,19 +126,14 @@ abstract class PostgresGoldenSuite
         return Stream.concat(fixtures().stream(), Stream.of("overloads")).toList();
     }
 
-    private static Case of(String fixture, String optionsId, DumpOptions.Builder options)
+    private static Case of(String fixture, String optionsId, LoadOptions.Builder load, Modes modes)
     {
-        return new Case(fixture, optionsId, options.build(), null);
+        return new Case(fixture, optionsId, load.build(), modes.render(), null);
     }
 
-    private static DumpOptions.Builder options(String fixture, Modes modes) throws IOException
+    private static LoadOptions.Builder load(String fixture) throws IOException
     {
-        return DumpOptions.builder().schemas(schemas(fixture)).routines(modes.routines()).views(modes.views());
-    }
-
-    private static DumpOptions.Builder signatures(String fixture) throws IOException
-    {
-        return options(fixture, Modes.all().getFirst());
+        return LoadOptions.builder().schemas(schemas(fixture));
     }
 
     @BeforeAll
@@ -180,7 +180,7 @@ abstract class PostgresGoldenSuite
             if (each.connectionSchema() != null) {
                 connection.setSchema(each.connectionSchema());
             }
-            return dumper.dump(connection, each.options());
+            return SchemaRenderer.render(SchemaLoader.load(connection, each.load()), each.render());
         }
     }
 

@@ -1,4 +1,4 @@
-package org.framefork.schema.dump.postgres;
+package org.framefork.schema.dump.internal.postgres;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;

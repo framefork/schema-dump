@@ -1,0 +1,27 @@
+package org.framefork.schema.dump;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A range type.
+ *
+ * @param name the type's schema and name
+ * @param subtype the type of the range's bounds
+ * @param multirange the multirange type that the database created with it
+ * @param multirangeSelected derived from the load options, not read from the catalog: whether they select the multirange type, by its name in the range
+ *     type's schema, where the database creates the multirange type's functions. A range type that only its multirange type needs is a
+ *     {@link #dependency()}.
+ * @param arrayType the array type of the range type
+ * @param comment its comment, or null
+ * @param dependency see {@link DatabaseObject#dependency()}
+ */
+public record RangeType(ObjectName name, DataType subtype, ObjectName multirange, boolean multirangeSelected, ObjectName arrayType, @Nullable String comment, boolean dependency)
+    implements DatabaseObject
+{
+
+    @Override
+    public ObjectKind kind()
+    {
+        return ObjectKind.TYPE;
+    }
+}

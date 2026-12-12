@@ -9,9 +9,3 @@ dependencies {
 }
 
 project.description = "Dump a live MySQL or PostgreSQL schema into a deterministic SQL file, through JDBC only"
-
-tasks.jar {
-    manifest {
-        attributes("Automatic-Module-Name" to "org.framefork.schema.dump")
-    }
-}

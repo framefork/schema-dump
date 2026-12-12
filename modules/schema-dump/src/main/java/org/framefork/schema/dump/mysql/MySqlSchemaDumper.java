@@ -22,6 +22,7 @@ import org.framefork.schema.dump.SchemaDumper;
 import org.framefork.schema.dump.SnapshotFile;
 import org.framefork.schema.dump.SnapshotObject;
 import org.framefork.schema.dump.ViewColumnHeader;
+import org.framefork.schema.dump.format.MySqlViewPlaceholder;
 import org.framefork.schema.dump.mysql.MySqlViewParser.SchemaObject;
 import org.jspecify.annotations.Nullable;
 

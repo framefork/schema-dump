@@ -1,0 +1,366 @@
+package org.framefork.schema.dump.internal.postgres;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import org.framefork.schema.dump.Column;
+import org.framefork.schema.dump.DatabaseObject;
+import org.framefork.schema.dump.Dialect;
+import org.framefork.schema.dump.Domain;
+import org.framefork.schema.dump.Identifier;
+import org.framefork.schema.dump.Index;
+import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.ObjectKind;
+import org.framefork.schema.dump.ObjectName;
+import org.framefork.schema.dump.Reference;
+import org.framefork.schema.dump.Schema;
+import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.Sequence;
+import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.View;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Loads a live PostgreSQL 17 or 18 schema into a {@link SchemaModel}, from {@code pg_catalog} and the {@code pg_get_*} functions: the schemas, the enums,
+ * composite types, range types and domains, the sequences that no identity column owns, the tables with their constraints, indexes and comments, the
+ * functions, procedures and aggregates, and the views and materialized views.
+ *
+ * <p>Expressions, such as defaults and checks, are the text PostgreSQL prints for them. That text names the objects of the connection's {@code search_path}
+ * without their schema, so the loader never changes the {@code search_path}.
+ *
+ * <p>Besides the objects the options select, it loads as dependencies the tables, views and composite types whose rows a selected function returns, and the
+ * domains that a loaded column or domain is of. It leaves out what extensions own, unless {@link LoadOptions#extensionObjects()} says otherwise.
+ *
+ * <p>Any role that can connect can load. It uses {@code java.sql} only; the caller brings the JDBC driver.
+ *
+ * <p>Internal: {@link org.framefork.schema.dump.SchemaLoader} is the API.
+ */
+public final class PostgresLoader
+{
+
+    private static final String SCHEMAS = """
+        SELECT nspname, quote_ident(nspname) AS quoted, obj_description(oid, 'pg_namespace') AS comment
+        FROM pg_namespace
+        WHERE nspname = ANY (?)
+        """;
+
+    /** Without the sequences of identity columns, whose sequence depends on the column. The type of the values is {@code t}. */
+    private static final String SEQUENCES = """
+        SELECT c.oid, n.nspname AS object_schema, c.relname AS object_name, quote_ident(n.nspname) AS object_quoted_schema, quote_ident(c.relname) AS object_quoted_name,
+            obj_description(c.oid, 'pg_class') AS comment, s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcycle,
+            format_type(s.seqtypid, NULL) AS formatted_type, CASE WHEN e.oid <> t.oid THEN 1 ELSE 0 END AS dimensions,
+            %s
+        FROM pg_sequence s
+        JOIN pg_class c ON c.oid = s.seqrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_type t ON t.oid = s.seqtypid
+        JOIN pg_namespace tn ON tn.oid = t.typnamespace
+        JOIN %s
+        JOIN pg_namespace en ON en.oid = e.typnamespace
+        WHERE n.nspname = ANY (?)
+            AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i')
+        """.formatted(PostgresRows.TYPE_COLUMNS, PostgresRows.ELEMENT_TYPE);
+
+    private static final String SELECT_RELATIONS = """
+        SELECT c.oid, n.nspname AS object_schema, c.relname AS object_name, quote_ident(n.nspname) AS object_quoted_schema, quote_ident(c.relname) AS object_quoted_name,
+            obj_description(c.oid, 'pg_class') AS comment, c.relkind, c.relpersistence, c.relispartition, pg_get_expr(c.relpartbound, c.oid) AS partition_bound,
+            CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END AS partition_key,
+            fs.srvname AS server, quote_ident(fs.srvname) AS server_quoted
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
+        LEFT JOIN pg_foreign_server fs ON fs.oid = ft.ftserver
+        """;
+
+    /** Ordinary, partitioned and foreign tables, views and materialized views. */
+    private static final String RELATIONS = SELECT_RELATIONS + "WHERE n.nspname = ANY (?) AND c.relkind IN ('r', 'p', 'f', 'v', 'm')";
+
+    private static final String RELATIONS_BY_OID = SELECT_RELATIONS + "WHERE c.oid = ANY (?) AND c.relkind IN ('r', 'p', 'f', 'v')";
+
+    private static final String SELECTS = """
+        SELECT oid, pg_get_viewdef(oid) AS definition
+        FROM pg_class
+        WHERE oid = ANY (?)
+        """;
+
+    /** The type is {@code t}. */
+    private static final String COLUMNS = """
+        SELECT a.attrelid, a.attname, quote_ident(a.attname) AS attname_quoted, col_description(a.attrelid, a.attnum) AS comment,
+            format_type(a.atttypid, a.atttypmod) AS formatted_type, CASE WHEN e.oid <> t.oid THEN greatest(1, a.attndims) ELSE 0 END AS dimensions,
+            CASE WHEN a.attcollation <> t.typcollation THEN quote_ident(cn.nspname) || '.' || quote_ident(co.collname) END AS collation,
+            a.attnotnull, a.attidentity, a.attgenerated, pg_get_expr(d.adbin, d.adrelid) AS expression,
+            %s
+        FROM pg_attribute a
+        JOIN pg_type t ON t.oid = a.atttypid
+        JOIN pg_namespace tn ON tn.oid = t.typnamespace
+        JOIN %s
+        JOIN pg_namespace en ON en.oid = e.typnamespace
+        LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        LEFT JOIN pg_collation co ON co.oid = a.attcollation
+        LEFT JOIN pg_namespace cn ON cn.oid = co.collnamespace
+        WHERE a.attrelid = ANY (?) AND a.attnum > 0 AND NOT a.attisdropped
+        ORDER BY a.attrelid, a.attnum
+        """.formatted(PostgresRows.TYPE_COLUMNS, PostgresRows.ELEMENT_TYPE);
+
+    /**
+     * Primary keys, unique constraints, exclusion constraints, foreign keys and checks. PostgreSQL makes a foreign key into a partitioned table out of
+     * several: the declared one and one per partition, which are children of the declared one on the same table.
+     */
+    private static final String CONSTRAINTS = """
+        SELECT c.conrelid, c.contype, c.conname, quote_ident(c.conname) AS conname_quoted, pg_get_constraintdef(c.oid) AS definition,
+            c.confrelid::regclass::text AS referenced,
+            fn.nspname AS referenced_schema, f.relname AS referenced_name, quote_ident(fn.nspname) AS referenced_quoted_schema, quote_ident(f.relname) AS referenced_quoted_name,
+            i.relname AS used_index, quote_ident(i.relname) AS used_index_quoted,
+            EXISTS (SELECT FROM pg_constraint p WHERE p.oid = c.conparentid AND p.conrelid = c.conrelid) AS made_by_postgres,
+            (
+                SELECT count(*)
+                FROM pg_index u
+                WHERE u.indrelid = c.confrelid AND u.indisunique AND u.indpred IS NULL AND u.indexprs IS NULL
+                    AND (SELECT array_agg(k ORDER BY k) FROM unnest((u.indkey::int2[])[0:u.indnkeyatts - 1]) k) = (SELECT array_agg(k ORDER BY k) FROM unnest(c.confkey) k)
+            ) AS usable_indexes
+        FROM pg_constraint c
+        LEFT JOIN pg_class f ON f.oid = c.confrelid
+        LEFT JOIN pg_namespace fn ON fn.oid = f.relnamespace
+        LEFT JOIN pg_class i ON i.oid = c.conindid
+        WHERE c.conrelid = ANY (?) AND c.contype IN ('p', 'u', 'x', 'f', 'c')
+        ORDER BY c.conrelid, array_position(ARRAY['p', 'u', 'x', 'f', 'c'], c.contype::text), c.conname
+        """;
+
+    /** Without the ones that belong to a constraint. */
+    private static final String INDEXES = """
+        SELECT i.indrelid, c.relname, quote_ident(c.relname) AS relname_quoted, pg_get_indexdef(i.indexrelid) AS definition
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE i.indrelid = ANY (?)
+            AND NOT EXISTS (SELECT FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid AND k.contype IN ('p', 'u', 'x'))
+        ORDER BY i.indrelid, c.relname
+        """;
+
+    private static final String PARENTS = """
+        SELECT i.inhrelid, n.nspname AS parent_schema, c.relname AS parent_name, quote_ident(n.nspname) AS parent_quoted_schema, quote_ident(c.relname) AS parent_quoted_name
+        FROM pg_inherits i
+        JOIN pg_class c ON c.oid = i.inhparent
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE i.inhrelid = ANY (?)
+        ORDER BY i.inhrelid, i.inhseqno
+        """;
+
+    private static final String DEFAULTS = """
+        SELECT n.nspname AS object_schema, c.relname AS object_name, quote_ident(n.nspname) AS object_quoted_schema, quote_ident(c.relname) AS object_quoted_name,
+            a.attname, pg_get_expr(d.adbin, d.adrelid) AS expression
+        FROM pg_attrdef d
+        JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+        JOIN pg_class c ON c.oid = d.adrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = ANY (?)
+        """;
+
+    private PostgresLoader()
+    {
+    }
+
+    /** @throws SQLException when the options name no schema and the connection has no current one */
+    public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
+    {
+        List<String> schemas = options.schemas().isEmpty() ? defaultSchemas(connection) : options.schemas();
+        PostgresCatalog catalog = new PostgresCatalog(connection);
+        PostgresExtensionObjects leftOut = PostgresExtensionObjects.leftOut(catalog, options.extensionObjects());
+
+        List<Relation> relations = new ArrayList<>(catalog.inSchemas(RELATIONS, schemas, row -> relation(row, false)).stream()
+            .filter(relation -> options.selects(relation.name().schema(), relation.name().name()) && !leftOut.relations().contains(relation.oid())).toList());
+        List<PostgresTypeLoader.TypeRow> types = new ArrayList<>(PostgresTypeLoader.types(catalog, schemas, options, leftOut));
+        List<PostgresRoutineLoader.RoutineRow> routines = PostgresRoutineLoader.routines(catalog, schemas, options, leftOut);
+        // The rows that a selected function returns, also of what the options do not select.
+        Set<Long> rowRelations = routines.stream().map(PostgresRoutineLoader.RoutineRow::rowRelation).filter(oid -> oid != 0).collect(Collectors.toSet());
+        Stream.concat(relations.stream().map(Relation::oid), types.stream().map(PostgresTypeLoader.TypeRow::relation)).forEach(rowRelations::remove);
+        relations.addAll(catalog.byOid(RELATIONS_BY_OID, rowRelations, row -> relation(row, true)).values().stream().flatMap(List::stream).toList());
+        types.addAll(PostgresTypeLoader.dependencyComposites(catalog, rowRelations));
+
+        List<Long> relationOids = Stream.concat(relations.stream().map(Relation::oid), types.stream().map(PostgresTypeLoader.TypeRow::relation)).toList();
+        Map<Long, List<Column>> columns = catalog.byOid(COLUMNS, relationOids, PostgresLoader::column);
+        List<Domain> domains = PostgresTypeLoader.domains(catalog, schemas, options, leftOut, columns.values().stream().flatMap(List::stream).map(column -> column.type().name()).toList());
+        ColumnTypes columnTypes = new ColumnTypes(domains.stream().map(Domain::name).collect(Collectors.toSet()));
+        Map<Long, Reference> rowTypes = new HashMap<>();
+        relations.forEach(relation -> rowTypes.put(relation.oid(), new Reference(relation.objectKind(), relation.name(), Reference.Reason.ROW_TYPE)));
+        types.stream().filter(PostgresTypeLoader.TypeRow::composite).forEach(type -> rowTypes.put(type.relation(), new Reference(ObjectKind.TYPE, type.name(), Reference.Reason.ROW_TYPE)));
+
+        List<DatabaseObject> objects = new ArrayList<>();
+        objects.addAll(schemas(catalog, schemas));
+        objects.addAll(PostgresTypeLoader.enumsAndComposites(catalog, types, columns, columnTypes));
+        objects.addAll(PostgresTypeLoader.ranges(catalog, schemas, options, leftOut));
+        objects.addAll(domains);
+        objects.addAll(sequences(catalog, schemas, options, leftOut));
+        objects.addAll(tables(catalog, relations.stream().filter(relation -> !relation.isView()).toList(), columns, columnTypes));
+        objects.addAll(PostgresRoutineLoader.objects(catalog, routines, rowTypes));
+        objects.addAll(views(catalog, relations.stream().filter(Relation::isView).toList(), columns, columnTypes));
+        return new SchemaModel(Dialect.POSTGRESQL, schemas, objects);
+    }
+
+    /** The references from columns to the loaded domains they are of. */
+    record ColumnTypes(Set<ObjectName> domains)
+    {
+
+        List<Reference> of(List<Column> columns)
+        {
+            return columns.stream().map(column -> column.type().name()).filter(domains::contains).distinct()
+                .map(domain -> new Reference(ObjectKind.DOMAIN, domain, Reference.Reason.COLUMN_TYPE)).toList();
+        }
+    }
+
+    /** The connection's current schema, the first one of its {@code search_path} that exists. */
+    static List<String> defaultSchemas(Connection connection) throws SQLException
+    {
+        String schema = connection.getSchema();
+        if (schema == null || schema.isEmpty()) {
+            throw new SQLException("The connection has no current schema to load; name the schemas in the load options");
+        }
+        return List.of(schema);
+    }
+
+    private static List<Schema> schemas(PostgresCatalog catalog, List<String> schemas) throws SQLException
+    {
+        return catalog.inSchemas(SCHEMAS, schemas, row -> {
+            String name = row.getString("nspname");
+            String quoted = row.getString("quoted");
+            return new Schema(new ObjectName(name, name, quoted, quoted), row.getString("comment"));
+        });
+    }
+
+    private static List<Sequence> sequences(PostgresCatalog catalog, List<String> schemas, LoadOptions options, PostgresExtensionObjects leftOut) throws SQLException
+    {
+        Map<PostgresName, List<ObjectName>> serialColumnTables = new HashMap<>();
+        for (ColumnDefault column : catalog.inSchemas(DEFAULTS, schemas, row -> new ColumnDefault(PostgresRows.objectName(row, "object"), row.getString("attname"), row.getString("expression")))) {
+            PostgresName table = new PostgresName(column.table().schema(), column.table().name());
+            SerialSequence.namedBy(table, column.name(), column.expression()).ifPresent(sequence -> {
+                List<ObjectName> tables = serialColumnTables.computeIfAbsent(sequence, key -> new ArrayList<>());
+                if (!tables.contains(column.table())) {
+                    tables.add(column.table());
+                }
+            });
+        }
+        record SequenceRow(long oid, Sequence sequence)
+        {
+        }
+        return catalog.inSchemas(SEQUENCES, schemas, row -> {
+            ObjectName name = PostgresRows.objectName(row, "object");
+            return new SequenceRow(row.getLong("oid"), new Sequence(name, PostgresRows.dataType(row), row.getLong("seqstart"), row.getLong("seqincrement"), row.getLong("seqmin"),
+                row.getLong("seqmax"), row.getBoolean("seqcycle"), serialColumnTables.getOrDefault(new PostgresName(name.schema(), name.name()), List.of()), row.getString("comment"),
+                false));
+        }).stream()
+            .filter(row -> options.selects(row.sequence().name().schema(), row.sequence().name().name()) && !leftOut.relations().contains(row.oid()))
+            .map(SequenceRow::sequence).toList();
+    }
+
+    /** A column with a default. */
+    private record ColumnDefault(ObjectName table, String name, String expression)
+    {
+    }
+
+    /** A table or view as the query finds it. */
+    private record Relation(long oid, ObjectName name, @Nullable String comment, String kind, boolean unlogged, boolean partition, @Nullable String partitionBound,
+        @Nullable String partitionKey, @Nullable Identifier server, boolean dependency)
+    {
+
+        boolean isView()
+        {
+            return kind.equals("v") || kind.equals("m");
+        }
+
+        ObjectKind objectKind()
+        {
+            return switch (kind) {
+                case "v" -> ObjectKind.VIEW;
+                case "m" -> ObjectKind.MATERIALIZED_VIEW;
+                default -> ObjectKind.TABLE;
+            };
+        }
+    }
+
+    private static Relation relation(ResultSet row, boolean dependency) throws SQLException
+    {
+        return new Relation(row.getLong("oid"), PostgresRows.objectName(row, "object"), row.getString("comment"), row.getString("relkind"), row.getString("relpersistence").equals("u"),
+            row.getBoolean("relispartition"), row.getString("partition_bound"), row.getString("partition_key"), PostgresRows.identifier(row, "server"), dependency);
+    }
+
+    private static Column column(ResultSet row) throws SQLException
+    {
+        String expression = row.getString("expression");
+        Column.Generation generation = switch (row.getString("attgenerated")) {
+            case "s" -> Column.Generation.STORED;
+            case "v" -> Column.Generation.VIRTUAL;
+            default -> Column.Generation.NONE;
+        };
+        Column.Identity identity = switch (row.getString("attidentity")) {
+            case "a" -> Column.Identity.ALWAYS;
+            case "d" -> Column.Identity.BY_DEFAULT;
+            default -> Column.Identity.NONE;
+        };
+        return new Column(Objects.requireNonNull(PostgresRows.identifier(row, "attname")), PostgresRows.dataType(row), row.getString("collation"), identity, generation,
+            row.getBoolean("attnotnull"), generation == Column.Generation.NONE ? expression : null, generation == Column.Generation.NONE ? null : expression, row.getString("comment"));
+    }
+
+    private static List<Table> tables(PostgresCatalog catalog, List<Relation> tables, Map<Long, List<Column>> columns, ColumnTypes columnTypes) throws SQLException
+    {
+        List<Long> oids = tables.stream().map(Relation::oid).toList();
+        Map<Long, List<Table.Constraint>> constraints = catalog.byOid(CONSTRAINTS, oids, PostgresLoader::constraint);
+        Map<Long, List<Index>> indexes = catalog.byOid(INDEXES, oids, PostgresLoader::index);
+        Map<Long, List<ObjectName>> parents = catalog.byOid(PARENTS, oids, row -> PostgresRows.objectName(row, "parent"));
+        List<Table> result = new ArrayList<>();
+        for (Relation table : tables) {
+            Table.Type type = switch (table.kind()) {
+                case "p" -> Table.Type.PARTITIONED;
+                case "f" -> Table.Type.FOREIGN;
+                default -> Table.Type.ORDINARY;
+            };
+            List<Column> ofTable = columns.getOrDefault(table.oid(), List.of());
+            result.add(new Table(table.name(), type, table.unlogged(), table.partition(), table.partitionBound(), table.partitionKey(), table.server(), ofTable,
+                constraints.getOrDefault(table.oid(), List.of()), indexes.getOrDefault(table.oid(), List.of()), parents.getOrDefault(table.oid(), List.of()), table.comment(),
+                table.dependency(), columnTypes.of(ofTable)));
+        }
+        return result;
+    }
+
+    private static Table.Constraint constraint(ResultSet row) throws SQLException
+    {
+        Table.ConstraintType type = switch (row.getString("contype")) {
+            case "p" -> Table.ConstraintType.PRIMARY_KEY;
+            case "u" -> Table.ConstraintType.UNIQUE;
+            case "x" -> Table.ConstraintType.EXCLUSION;
+            case "f" -> Table.ConstraintType.FOREIGN_KEY;
+            default -> Table.ConstraintType.CHECK;
+        };
+        boolean foreignKey = type == Table.ConstraintType.FOREIGN_KEY;
+        return new Table.Constraint(Objects.requireNonNull(PostgresRows.identifier(row, "conname")), type, row.getString("definition"),
+            foreignKey ? PostgresRows.objectName(row, "referenced") : null, foreignKey ? row.getString("referenced") : null, PostgresRows.identifier(row, "used_index"),
+            row.getInt("usable_indexes"), row.getBoolean("made_by_postgres"));
+    }
+
+    private static Index index(ResultSet row) throws SQLException
+    {
+        return new Index(Objects.requireNonNull(PostgresRows.identifier(row, "relname")), row.getString("definition"));
+    }
+
+    private static List<View> views(PostgresCatalog catalog, List<Relation> views, Map<Long, List<Column>> columns, ColumnTypes columnTypes) throws SQLException
+    {
+        List<Long> oids = views.stream().map(Relation::oid).toList();
+        Map<Long, List<Index>> indexes = catalog.byOid(INDEXES, oids, PostgresLoader::index);
+        Map<Long, List<String>> selects = catalog.byOid(SELECTS, oids, row -> row.getString("definition"));
+        Map<Long, View> result = new LinkedHashMap<>();
+        for (Relation view : views) {
+            List<String> select = selects.get(view.oid());
+            List<Column> ofView = columns.getOrDefault(view.oid(), List.of());
+            result.put(view.oid(), new View(view.name(), view.kind().equals("m"), ofView, select == null ? null : select.getFirst(), indexes.getOrDefault(view.oid(), List.of()),
+                view.comment(), view.dependency(), columnTypes.of(ofView)));
+        }
+        return List.copyOf(result.values());
+    }
+}

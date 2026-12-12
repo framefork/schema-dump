@@ -1,4 +1,4 @@
-package org.framefork.schema.dump.postgres;
+package org.framefork.schema.dump.internal.postgres;
 
 /** The name of an object in its schema, both as PostgreSQL stores them, without quotes. */
 record PostgresName(String schema, String name) implements Comparable<PostgresName>
