@@ -2,6 +2,7 @@ package org.framefork.schema.dump.internal.postgres;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -13,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
@@ -20,6 +22,7 @@ import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.CompositeType;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.DatabaseObject;
+import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.EnumType;
 import org.framefork.schema.dump.Index;
@@ -58,8 +61,11 @@ import org.jspecify.annotations.Nullable;
  * <p>An object that the file holds only because a rendered object needs it, along {@link DatabaseObject#dependsOn()}, gets
  * {@link Annotations#NOT_GENERATED} and only what that needs: a table, view or composite type its columns, a domain its definition without its comment.
  * These are the objects that the model marks as dependencies, and the selected views that a rendered function needs when the view mode is
- * {@link CodeMode#NONE}. A range type that only its multirange type needs gets the annotation too. Of the sequences, the file leaves out one that a serial
- * column of a table or view names, when the file does not hold that table or view as a selected one.
+ * {@link CodeMode#NONE}. A range type that only its multirange type needs gets the annotation too. {@link RenderOptions#dependencies()} decides whether the
+ * file holds them. Of the sequences, the file leaves out one that a serial column of a table or view names, when the file does not hold that table or view
+ * as a selected one.
+ *
+ * <p>Without {@link RenderOptions#annotations()}, the file holds no annotation lines but the column annotations.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaRenderer} is the API.
  */
@@ -77,8 +83,9 @@ public final class PostgresRenderer
     /**
      * The file's content.
      *
-     * @throws IllegalArgumentException when a view's column has a line break in its name or type, which a column annotation cannot hold, or when the routine
-     *     mode is {@link CodeMode#FULL} and the definition of a routine does not have the shape PostgreSQL prints
+     * @throws IllegalArgumentException when a view's column has a line break in its name or type, which a column annotation cannot hold, when the routine
+     *     mode is {@link CodeMode#FULL} and the definition of a routine does not have the shape PostgreSQL prints, or when the dependency mode is
+     *     {@link DependencyRenderMode#FAIL} and the rendered objects need dependency objects
      */
     public static String render(SchemaModel model, RenderOptions options)
     {
@@ -87,7 +94,12 @@ public final class PostgresRenderer
         List<DatabaseObject> selected = model.objects().stream()
             .filter(object -> !object.dependency() && !(object instanceof RangeType) && (withViews || !(object instanceof View)) && (withRoutines || !(object instanceof Routine)))
             .toList();
-        Map<Key, DatabaseObject> dependencies = dependencies(model, selected);
+        Dependencies dependencies = dependencies(model, selected);
+        List<RangeType> ranges = withRoutines ? model.objects(RangeType.class) : List.of();
+        if (options.dependencies() == DependencyRenderMode.FAIL) {
+            failOnDependencies(dependencies, ranges);
+        }
+        boolean withDependencies = options.dependencies() == DependencyRenderMode.RENDER;
 
         Set<ObjectName> selectedRelations = selected.stream().filter(object -> object instanceof Table || object instanceof View).map(DatabaseObject::name).collect(Collectors.toSet());
         Set<Routine> tableRoutines = tableRoutines(selected.stream().filter(Routine.class::isInstance).map(Routine.class::cast).toList());
@@ -109,17 +121,59 @@ public final class PostgresRenderer
                 case RangeType range -> throw new IllegalStateException("A range type among the selected objects: " + range.name());
             }
         }
-        if (withRoutines) {
-            model.objects(RangeType.class).forEach(range -> objects.add(rangeType(range)));
+        ranges.stream().filter(range -> withDependencies || !range.dependency()).forEach(range -> objects.add(rangeType(range)));
+        if (withDependencies) {
+            dependencies.objects().values().forEach(object -> objects.add(switch (object) {
+                case Table table -> rowTable(table);
+                case View view -> view(view, true, options);
+                case CompositeType type -> compositeType(type, true);
+                case Domain domain -> domain(domain, true);
+                default -> throw new IllegalArgumentException("The " + kind(object) + " " + object.name() + " cannot be in the file only as a dependency");
+            }));
         }
-        dependencies.values().forEach(object -> objects.add(switch (object) {
-            case Table table -> rowTable(table);
-            case View view -> view(view, true, options);
-            case CompositeType type -> compositeType(type, true);
-            case Domain domain -> domain(domain, true);
-            default -> throw new IllegalArgumentException("The " + kind(object) + " " + object.name() + " cannot be in the file only as a dependency");
-        }));
-        return RenderedFile.join(objects);
+        return RenderedFile.join(options.annotations() ? objects : objects.stream().map(PostgresRenderer::withoutAnnotations).toList());
+    }
+
+    /** The object without the annotation lines above it, but for the column annotations. */
+    private static RenderedObject withoutAnnotations(RenderedObject object)
+    {
+        String noColumns = Annotations.line(Annotations.NO_COLUMNS);
+        List<String> headers = object.headerLines().stream().filter(line -> ColumnAnnotation.isColumnLine(line) || line.equals(noColumns)).toList();
+        return new RenderedObject(object.schema(), object.name(), object.kind(), headers, object.statement());
+    }
+
+    /** @throws IllegalArgumentException when there are dependency objects, naming each with the objects that need it */
+    private static void failOnDependencies(Dependencies dependencies, List<RangeType> ranges)
+    {
+        List<String> missing = new ArrayList<>();
+        dependencies.objects().forEach((key, object) -> {
+            Set<String> neededBy = dependencies.neededBy().getOrDefault(key, Set.of());
+            missing.add(describe(object) + ", which " + String.join(" and ", neededBy) + " " + (neededBy.size() == 1 ? "needs" : "need"));
+        });
+        ranges.stream().filter(RangeType::dependency)
+            .forEach(range -> missing.add("the range type " + range.name() + ", which its multirange type " + range.multirange() + " needs"));
+        if (!missing.isEmpty()) {
+            Collections.sort(missing);
+            throw new IllegalArgumentException("The rendered objects need objects that the file holds only as dependencies, which the dependency mode fail refuses: "
+                + String.join("; ", missing) + ". Select them with the load options, or use the dependency mode render or skip");
+        }
+    }
+
+    /** The kind and name of an object in a message, with the argument types of a routine, such as {@code the function app.total(integer)}. */
+    private static String describe(DatabaseObject object)
+    {
+        String arguments = object instanceof Routine routine ? routine.argumentTypes().stream().map(DataType::sql).collect(Collectors.joining(", ", "(", ")")) : "";
+        return "the " + kind(object) + " " + object.name() + arguments;
+    }
+
+    /**
+     * The dependency objects of a file.
+     *
+     * @param objects the objects, by their keys, in the order they were found
+     * @param neededBy what needs each of them, by its key, as {@link #describe} names it, in alphabetical order
+     */
+    private record Dependencies(Map<Key, DatabaseObject> objects, Map<Key, Set<String>> neededBy)
+    {
     }
 
     /** What a reference points to: an object by kind and name. Routines are left out, as overloads share them. */
@@ -132,12 +186,13 @@ public final class PostgresRenderer
      *
      * @throws IllegalArgumentException when a reference points to no object of the model
      */
-    private static Map<Key, DatabaseObject> dependencies(SchemaModel model, List<DatabaseObject> selected)
+    private static Dependencies dependencies(SchemaModel model, List<DatabaseObject> selected)
     {
         Map<Key, DatabaseObject> byKey = new HashMap<>();
         model.objects().stream().filter(object -> !(object instanceof Routine)).forEach(object -> byKey.put(new Key(object.kind(), object.name()), object));
         Set<Key> selectedKeys = selected.stream().map(object -> new Key(object.kind(), object.name())).collect(Collectors.toSet());
         Map<Key, DatabaseObject> result = new LinkedHashMap<>();
+        Map<Key, Set<String>> neededBy = new HashMap<>();
         Deque<DatabaseObject> found = new ArrayDeque<>(selected);
         while (!found.isEmpty()) {
             DatabaseObject object = found.remove();
@@ -148,12 +203,16 @@ public final class PostgresRenderer
                     throw new IllegalArgumentException("The " + kind(object) + " " + object.name() + " depends on the " + reference.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ')
                         + " " + reference.name() + ", which the model does not hold");
                 }
-                if (!selectedKeys.contains(key) && result.putIfAbsent(key, target) == null) {
+                if (selectedKeys.contains(key)) {
+                    continue;
+                }
+                neededBy.computeIfAbsent(key, ignored -> new TreeSet<>()).add(describe(object));
+                if (result.putIfAbsent(key, target) == null) {
                     found.add(target);
                 }
             }
         }
-        return result;
+        return new Dependencies(result, neededBy);
     }
 
     private static String kind(DatabaseObject object)

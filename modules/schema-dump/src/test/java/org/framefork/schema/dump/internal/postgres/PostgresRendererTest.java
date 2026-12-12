@@ -7,6 +7,7 @@ import java.util.List;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
+import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.Identifier;
@@ -90,7 +91,7 @@ class PostgresRendererTest
         Domain unused = new Domain(name("other", "unused"), INTEGER, null, false, List.of(), null, null, true, List.of());
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app"), amount, unused, function, view));
 
-        String withoutViews = SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).columnAnnotations(true).build());
+        String withoutViews = SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true).build());
 
         assertThat(withoutViews).isEqualTo("""
             CREATE SCHEMA IF NOT EXISTS app;
@@ -143,13 +144,13 @@ class PostgresRendererTest
             null, null, null, null, null, null, false, List.of(), null, null);
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(scalar, internal));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build())).isEqualTo("""
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).annotations(true).build())).isEqualTo("""
             -- @overload 2
             CREATE FUNCTION app.f(a text DEFAULT 'x'::text) RETURNS integer LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
 
             CREATE FUNCTION app.g("any") RETURNS integer LANGUAGE internal AS $$any_in$$;
             """);
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(scalar)), RenderOptions.defaults())).isEqualTo("""
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(scalar)), RenderOptions.builder().annotations(true).build())).isEqualTo("""
             -- @overload 2
             CREATE FUNCTION app.f(a text DEFAULT 'x'::text) RETURNS integer
              LANGUAGE sql
@@ -164,14 +165,63 @@ class PostgresRendererTest
         Routine second = setReturning(INTEGER, 3);
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(first, second));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build())).isEqualTo("""
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).annotations(true).build())).isEqualTo("""
             -- @table
             CREATE FUNCTION app.rows(a integer) RETURNS SETOF integer LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
 
             CREATE FUNCTION app.rows(a text) RETURNS SETOF integer LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
             """);
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(first)), RenderOptions.builder().routines(CodeMode.SIGNATURES).build()))
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(first)), RenderOptions.builder().routines(CodeMode.SIGNATURES).annotations(true).build()))
             .doesNotContain("@table");
+    }
+
+    @Test
+    void withoutAnnotationsOnlyTheColumnAnnotationsStay()
+    {
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(setReturning(TEXT, 5), setReturning(INTEGER, 3), totalsView(), totalsOf(), amount()));
+
+        String rendered = SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).columnAnnotations(true).build());
+
+        assertThat(rendered).doesNotContain("@table", "@not-generated").contains("-- @column total app.amount\nCREATE VIEW app.totals AS");
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(setReturning(TEXT, 5), setReturning(INTEGER, 3))),
+            RenderOptions.builder().routines(CodeMode.SIGNATURES).build())).doesNotContain("--");
+    }
+
+    @Test
+    void theDependencyModeDecidesWhetherTheFileHoldsTheObjectsThatTheRenderedOnesNeed()
+    {
+        Domain unselected = new Domain(name("app", "amount"), INTEGER, null, false, List.of(), null, "an amount", true, List.of());
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(totalsView(), totalsOf(), unselected));
+        RenderOptions.Builder withoutViews = RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).annotations(true);
+
+        assertThat(SchemaRenderer.render(model, withoutViews.dependencies(DependencyRenderMode.RENDER).build())).contains("CREATE DOMAIN app.amount AS integer;", "CREATE VIEW app.totals");
+        assertThat(SchemaRenderer.render(model, withoutViews.dependencies(DependencyRenderMode.SKIP).build()))
+            .isEqualTo("CREATE FUNCTION app.totals_of() RETURNS SETOF app.totals LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;\n");
+        assertThatThrownBy(() -> SchemaRenderer.render(model, withoutViews.dependencies(DependencyRenderMode.FAIL).build()))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("The rendered objects need objects that the file holds only as dependencies, which the dependency mode fail refuses: the domain app.amount, which"
+                + " the view app.totals needs; the view app.totals, which the function app.totals_of() needs. Select them with the load options, or use the dependency"
+                + " mode render or skip");
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(amount(), totalsView())), RenderOptions.builder()
+            .dependencies(DependencyRenderMode.FAIL).build())).contains("CREATE VIEW app.totals");
+    }
+
+    private static Domain amount()
+    {
+        return new Domain(name("app", "amount"), INTEGER, null, false, List.of(), null, "an amount", false, List.of());
+    }
+
+    private static View totalsView()
+    {
+        return new View(name("app", "totals"), false, List.of(column("total", AMOUNT, "the total")), "SELECT 1 AS total", List.of(), "the totals", false,
+            List.of(new Reference(ObjectKind.DOMAIN, AMOUNT.name(), Reference.Reason.COLUMN_TYPE)), null, null);
+    }
+
+    private static Routine totalsOf()
+    {
+        return new Routine(name("app", "totals_of"), Routine.Type.FUNCTION, List.of(), new DataType("app.totals", name("app", "totals"), false, null), true,
+            name("app", "totals"), null, 1, null, null, null, null, null, null, false, List.of(new Reference(ObjectKind.VIEW, name("app", "totals"), Reference.Reason.ROW_TYPE)),
+            null, null);
     }
 
     @Test

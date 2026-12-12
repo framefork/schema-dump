@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
+import org.framefork.schema.dump.DefinerMode;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
@@ -24,7 +25,8 @@ import org.jspecify.annotations.Nullable;
  * Writes a MySQL {@link SchemaModel} as DDL, laid out by {@link RenderedFile}: the {@code SHOW CREATE TABLE} of every table, then the functions and
  * procedures, then the {@code SHOW CREATE VIEW} of every view, each with its name qualified by its schema.
  *
- * <p>Each statement is normalized so it depends only on the schema: the {@code AUTO_INCREMENT=n} option and {@code DEFINER=…} are left out. A view's
+ * <p>{@link RenderOptions#stripAutoIncrement()} leaves the {@code AUTO_INCREMENT=n} option out of every {@code CREATE TABLE}, and
+ * {@link RenderOptions#definer()} the {@code DEFINER=…} out of every {@code CREATE VIEW}, so a statement depends only on the schema. A view's
  * select is the one {@code information_schema.VIEWS} stores, which qualifies every table with its schema, where {@code SHOW CREATE VIEW} leaves out the
  * view's own schema. {@link RenderOptions#stripTableOptions()} leaves {@code ENGINE=}, {@code DEFAULT CHARSET=}, {@code COLLATE=} and {@code ROW_FORMAT=}
  * out of every {@code CREATE TABLE}; a {@code DEFAULT CHARSET=} that decides the length of text columns, such as {@code utf16}, stays.
@@ -32,6 +34,8 @@ import org.jspecify.annotations.Nullable;
  * <p>With the view mode {@link CodeMode#SIGNATURES}, a {@link MySqlViewPlaceholder} stands for a view's select, and only the {@link ColumnAnnotation} lines
  * above it state its column types, so every view needs them. With {@link CodeMode#FULL}, the views that {@link RenderOptions#columnAnnotations()} accepts
  * get them. A routine is written by {@link MySqlRoutineRenderer}.
+ *
+ * <p>A MySQL model has no dependency objects, so {@link RenderOptions#dependencies()} changes nothing, and the column annotations are the only annotations.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaRenderer} is the API.
  */
@@ -67,7 +71,7 @@ public final class MySqlRenderer
         if (options.routines() != CodeMode.NONE) {
             String defaultCollation = commonCollation(model);
             for (Routine routine : model.objects(Routine.class)) {
-                result.add(MySqlRoutineRenderer.render(routine, options.routines(), defaultCollation));
+                result.add(MySqlRoutineRenderer.render(routine, options.routines(), defaultCollation, options.procedurePlaceholderMessage()));
             }
         }
         return RenderedFile.join(result);
@@ -79,7 +83,7 @@ public final class MySqlRenderer
         if (showCreate == null) {
             throw new IllegalArgumentException("The MySQL table " + table.name() + " has no SHOW CREATE TABLE statement in the model, which the renderer writes");
         }
-        String statement = qualify(withoutAutoIncrement(showCreate), table.name(), false);
+        String statement = qualify(options.stripAutoIncrement() ? withoutAutoIncrement(showCreate) : showCreate, table.name(), false);
         return RenderedObject.table(table.name().schema(), table.name().name(), options.stripTableOptions() ? stripTableOptions(statement) : statement);
     }
 
@@ -92,7 +96,8 @@ public final class MySqlRenderer
             throw new IllegalArgumentException("MySQL does not show this user the definition of the view " + view.name()
                 + ", which the view mode full dumps. Grant the user the SHOW VIEW privilege, or use the view mode signatures");
         }
-        String statement = qualify(withoutDefiner(withViewDefinition(showCreate, definition)), view.name(), true);
+        String withDefinition = withViewDefinition(showCreate, definition);
+        String statement = qualify(options.definer() == DefinerMode.STRIP ? withoutDefiner(withDefinition) : withDefinition, view.name(), true);
         List<String> header = options.columnAnnotations().test(view) ? columnAnnotations(view) : List.of();
         return RenderedObject.view(view.name().schema(), view.name().name(), header, statement);
     }

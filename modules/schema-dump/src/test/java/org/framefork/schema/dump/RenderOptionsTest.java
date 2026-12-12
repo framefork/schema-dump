@@ -1,0 +1,39 @@
+package org.framefork.schema.dump;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import org.junit.jupiter.api.Test;
+
+class RenderOptionsTest
+{
+
+    @Test
+    void defaultToTheCodeAsTheDatabasePrintsItWithoutTheAutoIncrementCounter()
+    {
+        RenderOptions options = RenderOptions.defaults();
+
+        assertThat(options.views()).isEqualTo(CodeMode.FULL);
+        assertThat(options.routines()).isEqualTo(CodeMode.FULL);
+        assertThat(options.annotations()).isFalse();
+        assertThat(options.columnAnnotations().test(null)).isFalse();
+        assertThat(options.dependencies()).isEqualTo(DependencyRenderMode.RENDER);
+        assertThat(options.stripAutoIncrement()).isTrue();
+        assertThat(options.stripTableOptions()).isFalse();
+        assertThat(options.definer()).isEqualTo(DefinerMode.KEEP);
+        assertThat(options.procedurePlaceholderMessage()).isEqualTo("body not dumped");
+        assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
+        assertThat(options).hasToString("RenderOptions[views=FULL, routines=FULL, annotations=false, columnAnnotations=none, dependencies=RENDER, stripAutoIncrement=true,"
+            + " stripTableOptions=false, definer=KEEP, procedurePlaceholderMessage=body not dumped]");
+    }
+
+    @Test
+    void theBuilderRejectsNulls()
+    {
+        assertThatThrownBy(() -> RenderOptions.builder().views(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> RenderOptions.builder().dependencies(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> RenderOptions.builder().definer(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> RenderOptions.builder().procedurePlaceholderMessage(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> RenderOptions.builder().columnAnnotations((java.util.function.Predicate<View>) null)).isInstanceOf(NullPointerException.class);
+    }
+}

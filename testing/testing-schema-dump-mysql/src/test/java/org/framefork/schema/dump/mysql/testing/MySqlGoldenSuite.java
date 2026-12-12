@@ -11,6 +11,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
+import org.framefork.schema.dump.DefinerMode;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.SchemaLoader;
@@ -54,6 +56,19 @@ abstract class MySqlGoldenSuite
 
     private static final String RESTRICTED_USER = "reader";
 
+    /** The schemas of each fixture that has a golden file of the default options. */
+    static final Map<String, List<String>> DEFAULTS_FIXTURES = new LinkedHashMap<>();
+
+    static {
+        DEFAULTS_FIXTURES.put("app", SCHEMAS);
+        DEFAULTS_FIXTURES.put("floats", List.of("floats"));
+        DEFAULTS_FIXTURES.put("legacy", List.of("legacy"));
+        DEFAULTS_FIXTURES.put("original", List.of("original"));
+        DEFAULTS_FIXTURES.put("reloaded", List.of("reloaded"));
+        DEFAULTS_FIXTURES.put("reloaded-without-sql-mode", List.of("reloaded_without_sql_mode"));
+        DEFAULTS_FIXTURES.put("extras", List.of("extras"));
+    }
+
     private MySQLContainer container;
 
     /** The image to test, pinned to a patch version. */
@@ -75,10 +90,14 @@ abstract class MySqlGoldenSuite
         }
     }
 
-    /** The views and routines in the modes, with column annotations above every view. */
+    /**
+     * The views and routines in the modes, with column annotations above every view, and otherwise the options that jooq-schema-snapshot renders its
+     * snapshots with: annotations, no {@code AUTO_INCREMENT} counters and no definers, and its own message in the placeholder of a procedure.
+     */
     static RenderOptions.Builder render(CodeMode views, CodeMode routines)
     {
-        return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true);
+        return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
+            .procedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }
 
     /** Signatures of views and routines, with column annotations above every view. */
@@ -139,6 +158,9 @@ abstract class MySqlGoldenSuite
             Case.of("reloaded-without-sql-mode", "defaults", schemas("reloaded_without_sql_mode"), signatures()),
             Case.of("extras", "routines-none_views-full", schemas("extras"), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("extras", "routines-none_views-full_schemas-app-and-extras", schemas("app", "extras"), render(CodeMode.FULL, CodeMode.NONE))));
+        for (Map.Entry<String, List<String>> fixture : DEFAULTS_FIXTURES.entrySet()) {
+            cases.add(Case.of(fixture.getKey(), "schema-dump-defaults", schemas(fixture.getValue()), RenderOptions.builder()));
+        }
         return cases;
     }
 

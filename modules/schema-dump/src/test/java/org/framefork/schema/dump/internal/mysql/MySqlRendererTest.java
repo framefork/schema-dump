@@ -7,6 +7,8 @@ import java.util.List;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
+import org.framefork.schema.dump.DefinerMode;
+import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.ObjectName;
@@ -168,7 +170,7 @@ class MySqlRendererTest
                 CREATE PROCEDURE `app`.`reset`(
                   INOUT `n` int
                 )
-                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'The jOOQ schema snapshot holds only the signature of this procedure';
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'body not dumped';
 
                 -- @column `id` int NOT NULL
                 -- @column `note` text CHARACTER SET utf16 DEFAULT NULL COMMENT 'it''s'
@@ -212,8 +214,27 @@ class MySqlRendererTest
             false, List.of(), "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `totals` AS select `t`.`id` AS `id` from `t`", "root@%");
         SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
-        assertThat(MySqlRenderer.render(model, RenderOptions.builder().columnAnnotations(false).build()))
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().definer(DefinerMode.STRIP).build()))
             .isEqualTo("CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;\n");
+        assertThat(MySqlRenderer.render(model, RenderOptions.defaults()))
+            .isEqualTo("CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;\n");
+    }
+
+    @Test
+    void theCounterAndTheMessageOfAPlaceholderAreOptions()
+    {
+        Table table = new Table(name("app", "orders"), Table.Type.ORDINARY, false, false, null, null, null, List.of(), List.of(), List.of(), List.of(), null, false, List.of(),
+            "CREATE TABLE `orders` (\n  `id` int NOT NULL AUTO_INCREMENT\n) ENGINE=InnoDB AUTO_INCREMENT=5", 5L, List.of(new Table.Option("ENGINE", "InnoDB")));
+        Routine procedure = new Routine(name("app", "reset"), Routine.Type.PROCEDURE, List.of(), null, false, null, null, 0, null, null, null, null, null, null, false, List.of(),
+            "SQL", null);
+        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(schema("app", "utf8mb4_0900_ai_ci"), table, procedure));
+
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build()))
+            .contains(") ENGINE=InnoDB;", "SET MESSAGE_TEXT = 'body not dumped';");
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).stripAutoIncrement(false).procedurePlaceholderMessage("it's gone").build()))
+            .contains(") ENGINE=InnoDB AUTO_INCREMENT=5;", "SET MESSAGE_TEXT = 'it''s gone';");
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).dependencies(DependencyRenderMode.FAIL).build()))
+            .isEqualTo(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).dependencies(DependencyRenderMode.RENDER).build()));
     }
 
     private static Schema schema(String name, String defaultCollation)

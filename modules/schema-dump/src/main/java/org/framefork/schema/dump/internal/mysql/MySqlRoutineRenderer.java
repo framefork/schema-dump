@@ -37,9 +37,6 @@ import org.jspecify.annotations.Nullable;
 final class MySqlRoutineRenderer
 {
 
-    /** The message that calling a procedure fails with when the file holds only its signature. */
-    private static final String PROCEDURE_MESSAGE = "The jOOQ schema snapshot holds only the signature of this procedure";
-
     /** The characteristics in front of the comment, as {@code SHOW CREATE} prints them. */
     private static final Pattern CHARACTERISTICS = Pattern.compile("(?: {4}(?:NO SQL|READS SQL DATA|MODIFIES SQL DATA|DETERMINISTIC|SQL SECURITY INVOKER)\n)*");
     private static final String COMMENT = "    COMMENT ";
@@ -54,16 +51,17 @@ final class MySqlRoutineRenderer
      * The routine in the mode, {@link CodeMode#SIGNATURES} or {@link CodeMode#FULL}.
      *
      * @param defaultCollation the default collation of all the model's schemas, or null when they differ in it
+     * @param procedureMessage the message that calling a procedure fails with when the file holds only its signature
      * @throws IllegalArgumentException with the mode {@link CodeMode#FULL}, when the routine is not written in SQL, or when the model does not hold its
      *     definition
      */
-    static RenderedObject render(Routine routine, CodeMode mode, @Nullable String defaultCollation)
+    static RenderedObject render(Routine routine, CodeMode mode, @Nullable String defaultCollation, String procedureMessage)
     {
         boolean function = routine.type() == Routine.Type.FUNCTION;
         String header = header(routine, defaultCollation);
         String statement = mode == CodeMode.FULL
             ? block(header + body(routine))
-            : header + (function ? MySqlRoutinePlaceholder.FUNCTION : MySqlRoutinePlaceholder.procedure(PROCEDURE_MESSAGE));
+            : header + (function ? MySqlRoutinePlaceholder.FUNCTION : MySqlRoutinePlaceholder.procedure(procedureMessage));
         return RenderedObject.of(function ? ObjectKind.FUNCTION : ObjectKind.PROCEDURE, routine.name().schema(), routine.name().name(), statement);
     }
 

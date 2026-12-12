@@ -72,7 +72,10 @@ abstract class PostgresGoldenSuite
     {
     }
 
-    /** How much of the code a dump holds, as each mode of views and each of routines, with a column annotation above every view. */
+    /**
+     * How much of the code a dump holds, as each mode of views and each of routines, with a column annotation above every view, and with the annotations
+     * that jooq-schema-snapshot renders its snapshots with.
+     */
     private record Modes(String id, CodeMode views, CodeMode routines)
     {
 
@@ -86,7 +89,7 @@ abstract class PostgresGoldenSuite
 
         RenderOptions render()
         {
-            return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).build();
+            return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).annotations(true).build();
         }
     }
 
@@ -106,7 +109,7 @@ abstract class PostgresGoldenSuite
             }
         }
         cases.add(of("extensions", "full_extension-objects-false", load("extensions").extensionObjects(false), Modes.FULL));
-        cases.add(new Case("views", "header-never", load("views").build(), RenderOptions.builder().views(CodeMode.FULL).routines(CodeMode.SIGNATURES).build(), null));
+        cases.add(new Case("views", "header-never", load("views").build(), RenderOptions.builder().views(CodeMode.FULL).routines(CodeMode.SIGNATURES).annotations(true).build(), null));
         cases.add(of("constraints", "signatures_excludes-customer", load("constraints").excludes("app\\.customer"), Modes.SIGNATURES));
         cases.add(of("sequences", "signatures_excludes-serials-shared-1-own-seq", load("sequences").excludes("app\\.(serials|shared_1|own_seq)"), Modes.SIGNATURES));
         cases.add(of("types", "signatures_excludes-state-amount-address-over-checked-day-counter", load("types").excludes("app\\.(state|amount|address|over_checked|day|counter)"),
@@ -117,6 +120,9 @@ abstract class PostgresGoldenSuite
             load("routines").excludes("app\\.(spans|address|customer)|app_reporting\\.ids_multirange"), Modes.SIGNATURES));
         cases.add(of("routines", "signatures_excludes-reporting-ids-over-and-mixed-reported-multi", load("routines").excludes("app_reporting\\.(ids|over)|app\\.(mixed|reported_multi)"),
             Modes.SIGNATURES));
+        for (String fixture : allFixtures()) {
+            cases.add(new Case(fixture, "schema-dump-defaults", load(fixture).build(), RenderOptions.defaults(), null));
+        }
         cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.defaults(), Modes.SIGNATURES.render(), "app_reporting"));
         return cases;
     }

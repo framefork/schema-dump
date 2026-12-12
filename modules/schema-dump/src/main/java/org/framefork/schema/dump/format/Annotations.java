@@ -14,7 +14,11 @@ public final class Annotations
     /** Above a view, one per column: the column's name and type, see {@link ColumnAnnotation}. */
     public static final String COLUMN = "@column";
 
-    /** Above a view that has no columns, since a view without {@link #COLUMN} lines looks like one whose columns were left out. */
+    /**
+     * Above a view that has no columns, since a view without {@link #COLUMN} lines looks like one whose columns were left out. The renderer writes it with
+     * the column annotations, as {@link org.framefork.schema.dump.RenderOptions#columnAnnotations()} says, not with
+     * {@link org.framefork.schema.dump.RenderOptions#annotations()}.
+     */
     public static final String NO_COLUMNS = "@no-columns";
 
     /** Above a routine that shares its schema and name with others: its number among them, which follows the order of their OIDs as text. */

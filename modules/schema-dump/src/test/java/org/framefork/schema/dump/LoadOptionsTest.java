@@ -45,24 +45,9 @@ class LoadOptionsTest
     }
 
     @Test
-    void renderOptionsDefaultToTheCodeOfViewsAndRoutinesWithoutColumnAnnotations()
-    {
-        RenderOptions options = RenderOptions.defaults();
-
-        assertThat(options.views()).isEqualTo(CodeMode.FULL);
-        assertThat(options.routines()).isEqualTo(CodeMode.FULL);
-        assertThat(options.columnAnnotations().test(null)).isFalse();
-        assertThat(options.stripTableOptions()).isFalse();
-        assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
-        assertThat(options).hasToString("RenderOptions[views=FULL, routines=FULL, columnAnnotations=none, stripTableOptions=false]");
-    }
-
-    @Test
-    void theBuildersRejectNulls()
+    void theBuilderRejectsNulls()
     {
         assertThatThrownBy(() -> LoadOptions.builder().schemas((String) null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> LoadOptions.builder().excludes(java.util.Arrays.asList("app\\.a", null))).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> RenderOptions.builder().views(null)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> RenderOptions.builder().columnAnnotations((java.util.function.Predicate<View>) null)).isInstanceOf(NullPointerException.class);
     }
 }
