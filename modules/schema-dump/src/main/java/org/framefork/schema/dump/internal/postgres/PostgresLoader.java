@@ -324,7 +324,7 @@ public final class PostgresLoader
             List<Column> ofTable = columns.getOrDefault(table.oid(), List.of());
             result.add(new Table(table.name(), type, table.unlogged(), table.partition(), table.partitionBound(), table.partitionKey(), table.server(), ofTable,
                 constraints.getOrDefault(table.oid(), List.of()), indexes.getOrDefault(table.oid(), List.of()), parents.getOrDefault(table.oid(), List.of()), table.comment(),
-                table.dependency(), columnTypes.of(ofTable)));
+                table.dependency(), columnTypes.of(ofTable), null, null, List.of()));
         }
         return result;
     }
@@ -359,7 +359,7 @@ public final class PostgresLoader
             List<String> select = selects.get(view.oid());
             List<Column> ofView = columns.getOrDefault(view.oid(), List.of());
             result.put(view.oid(), new View(view.name(), view.kind().equals("m"), ofView, select == null ? null : select.getFirst(), indexes.getOrDefault(view.oid(), List.of()),
-                view.comment(), view.dependency(), columnTypes.of(ofView)));
+                view.comment(), view.dependency(), columnTypes.of(ofView), null, null));
         }
         return List.copyOf(result.values());
     }

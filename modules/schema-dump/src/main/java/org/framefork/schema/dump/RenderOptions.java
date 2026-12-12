@@ -15,6 +15,7 @@ public final class RenderOptions
     private final CodeMode routines;
     private final Predicate<View> columnAnnotations;
     private final String columnAnnotationsDescription;
+    private final boolean stripTableOptions;
 
     private RenderOptions(Builder builder)
     {
@@ -22,9 +23,10 @@ public final class RenderOptions
         this.routines = builder.routines;
         this.columnAnnotations = builder.columnAnnotations;
         this.columnAnnotationsDescription = builder.columnAnnotationsDescription;
+        this.stripTableOptions = builder.stripTableOptions;
     }
 
-    /** Views and routines with their code, and no column annotations. */
+    /** Views and routines with their code, no column annotations, and the table options as the database prints them. */
     public static RenderOptions defaults()
     {
         return builder().build();
@@ -49,17 +51,27 @@ public final class RenderOptions
 
     /**
      * Which views get a {@link org.framefork.schema.dump.format.ColumnAnnotation} line per column above their statement, with the column's type. None by
-     * default.
+     * default. On MySQL, the view mode {@link CodeMode#SIGNATURES} needs them above every view, as its placeholder select states no types.
      */
     public Predicate<View> columnAnnotations()
     {
         return columnAnnotations;
     }
 
+    /**
+     * Whether the {@code ENGINE=}, {@code DEFAULT CHARSET=}, {@code COLLATE=} and {@code ROW_FORMAT=} options are left out of every MySQL
+     * {@code CREATE TABLE}, for servers that differ in those defaults. A {@code DEFAULT CHARSET=} that decides the length of text columns, such as
+     * {@code utf16}, stays. Off by default.
+     */
+    public boolean stripTableOptions()
+    {
+        return stripTableOptions;
+    }
+
     @Override
     public String toString()
     {
-        return "RenderOptions[views=" + views + ", routines=" + routines + ", columnAnnotations=" + columnAnnotationsDescription + "]";
+        return "RenderOptions[views=" + views + ", routines=" + routines + ", columnAnnotations=" + columnAnnotationsDescription + ", stripTableOptions=" + stripTableOptions + "]";
     }
 
     /** Builds {@link RenderOptions}. */
@@ -70,6 +82,7 @@ public final class RenderOptions
         private CodeMode routines = CodeMode.FULL;
         private Predicate<View> columnAnnotations = view -> false;
         private String columnAnnotationsDescription = "none";
+        private boolean stripTableOptions;
 
         private Builder()
         {
@@ -100,6 +113,12 @@ public final class RenderOptions
         {
             this.columnAnnotations = Objects.requireNonNull(views, "views");
             this.columnAnnotationsDescription = "some";
+            return this;
+        }
+
+        public Builder stripTableOptions(boolean stripTableOptions)
+        {
+            this.stripTableOptions = stripTableOptions;
             return this;
         }
 

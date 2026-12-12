@@ -68,4 +68,17 @@ class AnnotationsTest
         assertThat(PostgresBodyQuote.isQuote("/*$body12$*/")).isTrue();
         assertThat(PostgresBodyQuote.isQuote("/*$bodyx$*/")).isFalse();
     }
+
+    @Test
+    void aReaderTellsAMySqlRoutinePlaceholderWhateverItsMessage()
+    {
+        assertThat(MySqlRoutinePlaceholder.FUNCTION).isEqualTo("    NO SQL\nRETURN (SELECT 1 UNION ALL SELECT 2)");
+        assertThat(MySqlRoutinePlaceholder.procedure("body not dumped")).isEqualTo("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'body not dumped'");
+        assertThat(MySqlRoutinePlaceholder.procedure("it's a\\b\nc")).isEqualTo("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'it''s a\\\\b\\nc'");
+
+        assertThat(MySqlRoutinePlaceholder.isPlaceholder(MySqlRoutinePlaceholder.FUNCTION)).isTrue();
+        assertThat(MySqlRoutinePlaceholder.isPlaceholder(MySqlRoutinePlaceholder.procedure("it's a\\b\nc"))).isTrue();
+        assertThat(MySqlRoutinePlaceholder.isPlaceholder("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x'; SELECT 1")).isFalse();
+        assertThat(MySqlRoutinePlaceholder.isPlaceholder("BEGIN\n  SIGNAL SQLSTATE '45000';\nEND")).isFalse();
+    }
 }

@@ -37,9 +37,10 @@ class SchemaRendererTest
     {
         Path file = tempDir.resolve("schema.sql");
         Files.writeString(file, "committed");
-        SchemaModel mysql = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of());
+        View view = new View(new ObjectName("app", "v", "`app`", "`v`"), false, List.of(), null, List.of(), null, false, List.of(), null, null);
+        SchemaModel unreadable = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
-        assertThatThrownBy(() -> SchemaRenderer.render(mysql, RenderOptions.defaults(), file)).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> SchemaRenderer.render(unreadable, RenderOptions.defaults(), file)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("SHOW VIEW");
 
         assertThat(file).hasContent("committed");
         try (var files = Files.list(tempDir)) {
@@ -51,10 +52,11 @@ class SchemaRendererTest
     void theLoaderPicksTheDialectByTheProductName()
     {
         DatabaseMetaData metaData = (DatabaseMetaData) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {DatabaseMetaData.class},
-            (proxy, method, arguments) -> method.getName().equals("getDatabaseProductName") ? "MySQL" : null);
+            (proxy, method, arguments) -> method.getName().equals("getDatabaseProductName") ? "Oracle" : null);
         Connection connection = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Connection.class},
             (proxy, method, arguments) -> method.getName().equals("getMetaData") ? metaData : null);
 
-        assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.defaults())).isInstanceOf(SQLFeatureNotSupportedException.class).hasMessageContaining("MySQL");
+        assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.defaults())).isInstanceOf(SQLFeatureNotSupportedException.class)
+            .hasMessage("The loader reads MySQL and PostgreSQL, not Oracle");
     }
 }

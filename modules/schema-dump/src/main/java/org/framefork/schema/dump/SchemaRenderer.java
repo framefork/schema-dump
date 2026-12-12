@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import org.framefork.schema.dump.internal.mysql.MySqlRenderer;
 import org.framefork.schema.dump.internal.postgres.PostgresRenderer;
 
 /**
@@ -22,12 +23,18 @@ public final class SchemaRenderer
     {
     }
 
-    /** The file's content, or the empty string when the model holds nothing to render. */
+    /**
+     * The file's content, or the empty string when the model holds nothing to render.
+     *
+     * @throws IllegalArgumentException when the options and the model do not make a file, such as the view mode {@link CodeMode#FULL} for a view whose
+     *     definition the model does not hold, or the view mode {@link CodeMode#SIGNATURES} for a MySQL view without column annotations; the message says
+     *     which object and what to change
+     */
     public static String render(SchemaModel model, RenderOptions options)
     {
         return switch (model.dialect()) {
+            case MYSQL -> MySqlRenderer.render(model, options);
             case POSTGRESQL -> PostgresRenderer.render(model, options);
-            case MYSQL -> throw new UnsupportedOperationException("The renderer writes PostgreSQL models only");
         };
     }
 

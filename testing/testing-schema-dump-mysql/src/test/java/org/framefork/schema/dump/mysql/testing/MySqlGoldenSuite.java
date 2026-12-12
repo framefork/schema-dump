@@ -15,13 +15,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.framefork.schema.dump.DumpMode;
-import org.framefork.schema.dump.DumpOptions;
-import org.framefork.schema.dump.SchemaDumper;
-import org.framefork.schema.dump.ViewColumnHeader;
-import org.framefork.schema.dump.mysql.MySqlSchemaDumper;
+import org.framefork.schema.dump.CodeMode;
+import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.SchemaLoader;
+import org.framefork.schema.dump.SchemaRenderer;
+import org.framefork.schema.dump.View;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
@@ -34,7 +36,7 @@ import org.testcontainers.utility.DockerImageName;
 
 /**
  * Dumps the fixtures of one MySQL image with every combination of options and compares each dump with its golden file, see {@link GoldenFiles}. A
- * subclass per image runs it.
+ * subclass per image runs it. A dump is a load and a render.
  *
  * <p>All fixtures load into one container, in a fixed order, as root, before the first dump. The dumps run as root, but for the case of a user who may
  * not see the bodies of routines.
@@ -49,9 +51,8 @@ abstract class MySqlGoldenSuite
     private static final List<String> COMPUTED_VIEWS = List.of("app\\.(big_orders|counts|first_ids|measures|numbers|order_totals|order_labels|site_extremes|value_rows)",
         "app_reporting\\.(labelled_days|monthly_sales|sales_totals)");
 
-    private static final String RESTRICTED_USER = "reader";
 
-    private final SchemaDumper dumper = new MySqlSchemaDumper();
+    private static final String RESTRICTED_USER = "reader";
 
     private MySQLContainer container;
 
@@ -65,47 +66,79 @@ abstract class MySqlGoldenSuite
      * @param optionsId names the options, the golden file
      * @param restricted whether the restricted user dumps instead of root
      */
-    record Case(String fixture, String optionsId, DumpOptions options, boolean restricted)
+    record Case(String fixture, String optionsId, LoadOptions load, RenderOptions render, boolean restricted)
     {
 
-        static Case of(String fixture, String optionsId, DumpOptions.Builder options)
+        static Case of(String fixture, String optionsId, LoadOptions.Builder load, RenderOptions.Builder render)
         {
-            return new Case(fixture, optionsId, options.build(), false);
+            return new Case(fixture, optionsId, load.build(), render.build(), false);
         }
+    }
+
+    /** The views and routines in the modes, with column annotations above every view. */
+    static RenderOptions.Builder render(CodeMode views, CodeMode routines)
+    {
+        return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true);
+    }
+
+    /** Signatures of views and routines, with column annotations above every view. */
+    static RenderOptions.Builder signatures()
+    {
+        return render(CodeMode.SIGNATURES, CodeMode.SIGNATURES);
+    }
+
+    static LoadOptions.Builder schemas(List<String> schemas)
+    {
+        return LoadOptions.builder().schemas(schemas);
+    }
+
+    static LoadOptions.Builder schemas(String... schemas)
+    {
+        return LoadOptions.builder().schemas(schemas);
+    }
+
+    /**
+     * The views that get column annotations in the case {@code views-full_header-when-needed}: the computed ones, and the ones with a {@code bit} column,
+     * whose default MySQL reports differently through a view in 8.4 and in 9.7.
+     */
+    private static boolean computedOrBitView(View view)
+    {
+        return COMPUTED_VIEWS.stream().anyMatch(pattern -> Pattern.matches(pattern, view.name().toString()))
+            || view.columns().stream().anyMatch(column -> column.type().name().name().equals("bit"));
     }
 
     /** Every dump of this image. */
     List<Case> cases()
     {
         List<Case> cases = new ArrayList<>(List.of(
-            Case.of("app", "defaults", DumpOptions.builder().schemas(SCHEMAS)),
-            Case.of("app", "views-full_header-always", DumpOptions.builder().schemas(SCHEMAS).views(DumpMode.FULL).viewColumnHeader(ViewColumnHeader.Mode.ALWAYS)),
-            Case.of("app", "views-full_header-when-needed", DumpOptions.builder().schemas(SCHEMAS).views(DumpMode.FULL).viewColumnHeader(ViewColumnHeader.Mode.WHEN_NEEDED)),
-            Case.of("app", "views-full_header-never", DumpOptions.builder().schemas(SCHEMAS).views(DumpMode.FULL).viewColumnHeader(ViewColumnHeader.Mode.NEVER)),
-            Case.of("app", "header-never_excludes-computed-views", DumpOptions.builder().schemas(SCHEMAS).viewColumnHeader(ViewColumnHeader.Mode.NEVER).excludes(COMPUTED_VIEWS)),
-            Case.of("app", "views-none", DumpOptions.builder().schemas(SCHEMAS).views(DumpMode.NONE)),
-            Case.of("app", "routines-full", DumpOptions.builder().schemas(SCHEMAS).routines(DumpMode.FULL)),
-            Case.of("app", "routines-none", DumpOptions.builder().schemas(SCHEMAS).routines(DumpMode.NONE)),
-            Case.of("app", "routines-full_views-full", DumpOptions.builder().schemas(SCHEMAS).routines(DumpMode.FULL).views(DumpMode.FULL)),
-            Case.of("app", "routines-full_views-full_excludes-ansi", DumpOptions.builder().schemas(SCHEMAS).routines(DumpMode.FULL).views(DumpMode.FULL).excludes("app\\.ansi")),
-            Case.of("app", "routines-none_views-full", DumpOptions.builder().schemas(SCHEMAS).routines(DumpMode.NONE).views(DumpMode.FULL)),
-            Case.of("app", "routines-none_views-full_schema-app", DumpOptions.builder().schemas("app").routines(DumpMode.NONE).views(DumpMode.FULL)),
-            Case.of("app", "views-full_strip-table-options", DumpOptions.builder().schemas(SCHEMAS).views(DumpMode.FULL).dialectOption(MySqlSchemaDumper.STRIP_TABLE_OPTIONS, "true")),
-            Case.of("app", "connection-database", DumpOptions.builder()),
-            Case.of("app", "schema-app-reporting", DumpOptions.builder().schemas("app_reporting")),
-            Case.of("app", "routines-none_excludes-flyway-and-app-reporting",
-                DumpOptions.builder().schemas(SCHEMAS).excludes("app\\.flyway_schema_history", "app_reporting\\..*").routines(DumpMode.NONE)),
+            Case.of("app", "defaults", schemas(SCHEMAS), signatures()),
+            Case.of("app", "views-full_header-always", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES)),
+            Case.of("app", "views-full_header-when-needed", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES).columnAnnotations(MySqlGoldenSuite::computedOrBitView)),
+            Case.of("app", "views-full_header-never", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES).columnAnnotations(false)),
+            Case.of("app", "header-never_excludes-computed-views", schemas(SCHEMAS).excludes(COMPUTED_VIEWS), render(CodeMode.FULL, CodeMode.SIGNATURES).columnAnnotations(false)),
+            Case.of("app", "views-none", schemas(SCHEMAS), render(CodeMode.NONE, CodeMode.SIGNATURES)),
+            Case.of("app", "routines-full", schemas(SCHEMAS), render(CodeMode.SIGNATURES, CodeMode.FULL)),
+            Case.of("app", "routines-none", schemas(SCHEMAS), render(CodeMode.SIGNATURES, CodeMode.NONE)),
+            Case.of("app", "routines-full_views-full", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.FULL)),
+            Case.of("app", "routines-full_views-full_excludes-ansi", schemas(SCHEMAS).excludes("app\\.ansi"), render(CodeMode.FULL, CodeMode.FULL)),
+            Case.of("app", "routines-none_views-full", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.NONE)),
+            Case.of("app", "routines-none_views-full_schema-app", schemas("app"), render(CodeMode.FULL, CodeMode.NONE)),
+            Case.of("app", "views-full_strip-table-options", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES).stripTableOptions(true)),
+            Case.of("app", "connection-database", LoadOptions.builder(), signatures()),
+            Case.of("app", "schema-app-reporting", schemas("app_reporting"), signatures()),
+            Case.of("app", "routines-none_excludes-flyway-and-app-reporting", schemas(SCHEMAS).excludes("app\\.flyway_schema_history", "app_reporting\\..*"),
+                render(CodeMode.SIGNATURES, CodeMode.NONE)),
             Case.of("app", "includes-order-and-recalculate_excludes-totals-and-labels",
-                DumpOptions.builder().schemas(SCHEMAS).includes("app\\.(order.*|recalculate)").excludes("app\\.(order_totals|orderLabels)")),
-            new Case("app", "restricted-user", DumpOptions.builder().schemas("app").build(), true),
-            Case.of("floats", "defaults", DumpOptions.builder().schemas("floats")),
-            Case.of("legacy", "defaults", DumpOptions.builder().schemas("legacy")),
-            Case.of("legacy", "schemas-app-and-legacy", DumpOptions.builder().schemas("app", "legacy")),
-            Case.of("original", "defaults", DumpOptions.builder().schemas("original")),
-            Case.of("reloaded", "defaults", DumpOptions.builder().schemas("reloaded")),
-            Case.of("reloaded-without-sql-mode", "defaults", DumpOptions.builder().schemas("reloaded_without_sql_mode")),
-            Case.of("extras", "routines-none_views-full", DumpOptions.builder().schemas("extras").routines(DumpMode.NONE).views(DumpMode.FULL)),
-            Case.of("extras", "routines-none_views-full_schemas-app-and-extras", DumpOptions.builder().schemas("app", "extras").routines(DumpMode.NONE).views(DumpMode.FULL))));
+                schemas(SCHEMAS).includes("app\\.(order.*|recalculate)").excludes("app\\.(order_totals|orderLabels)"), signatures()),
+            new Case("app", "restricted-user", schemas("app").build(), signatures().build(), true),
+            Case.of("floats", "defaults", schemas("floats"), signatures()),
+            Case.of("legacy", "defaults", schemas("legacy"), signatures()),
+            Case.of("legacy", "schemas-app-and-legacy", schemas("app", "legacy"), signatures()),
+            Case.of("original", "defaults", schemas("original"), signatures()),
+            Case.of("reloaded", "defaults", schemas("reloaded"), signatures()),
+            Case.of("reloaded-without-sql-mode", "defaults", schemas("reloaded_without_sql_mode"), signatures()),
+            Case.of("extras", "routines-none_views-full", schemas("extras"), render(CodeMode.FULL, CodeMode.NONE)),
+            Case.of("extras", "routines-none_views-full_schemas-app-and-extras", schemas("app", "extras"), render(CodeMode.FULL, CodeMode.NONE))));
         return cases;
     }
 
@@ -189,18 +222,34 @@ abstract class MySqlGoldenSuite
     void aUserWhoMayNotSeeBodiesCannotDumpThemInFull() throws Exception
     {
         try (Connection connection = DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER)) {
-            assertThatThrownBy(() -> dumper.dump(connection, DumpOptions.builder().schemas("app").routines(DumpMode.FULL).build()))
-                .isInstanceOf(SQLException.class)
+            assertThatThrownBy(() -> dump(connection, schemas("app").build(), render(CodeMode.SIGNATURES, CodeMode.FULL).build()))
+                .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("MySQL does not show this user the body of app.")
                 .hasMessageContaining("SHOW_ROUTINE");
+        }
+    }
+
+    @Test
+    void aUserWhoMayNotSeeTheSelectsOfViewsCannotDumpThemInFull() throws Exception
+    {
+        try (Connection connection = DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER)) {
+            assertThatThrownBy(() -> dump(connection, schemas("app").build(), render(CodeMode.FULL, CodeMode.SIGNATURES).build()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("MySQL does not show this user the definition of the view app.")
+                .hasMessageContaining("SHOW VIEW");
         }
     }
 
     String dump(Case each) throws SQLException
     {
         try (Connection connection = each.restricted() ? DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER) : root()) {
-            return dumper.dump(connection, each.options());
+            return dump(connection, each.load(), each.render());
         }
+    }
+
+    static String dump(Connection connection, LoadOptions load, RenderOptions render) throws SQLException
+    {
+        return SchemaRenderer.render(SchemaLoader.load(connection, load), render);
     }
 
     Connection root() throws SQLException

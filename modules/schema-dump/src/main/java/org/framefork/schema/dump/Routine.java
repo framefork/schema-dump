@@ -9,25 +9,30 @@ import org.jspecify.annotations.Nullable;
  * @param name the routine's schema and name, which overloads share
  * @param type what kind of routine it is
  * @param parameters its parameters, in their order, also the output ones and the columns of {@code RETURNS TABLE}
- * @param returnType what it returns, or the type of each row when it returns a set; {@code void} for a procedure
+ * @param returnType what it returns, or the type of each row when it returns a set; {@code void} for a procedure on PostgreSQL, null for one on MySQL,
+ *     which has no such type
  * @param returnsSet whether it returns a set of rows or values
  * @param rowType the table, view or composite type whose rows it returns, or null when it returns none
  * @param overload its number among the routines of its schema and name, counted from 1 in the order of their OIDs as text, or null when it is the only
  *     one. The routines that the load options leave out count too.
  * @param argumentOrder its place, counted from 1, among the routines of the loaded schemas when the database sorts them by the text of their arguments in its
- *     collation
+ *     collation; 0 on MySQL, which has no overloads
  * @param aggregate what makes up an aggregate, or null for any other routine
- * @param definition the whole {@code CREATE} statement as the database prints it, or null for an aggregate or when the loader could not read it
+ * @param definition the whole {@code CREATE} statement as the database prints it, or null for an aggregate or when the loader could not read it. On MySQL,
+ *     the statement {@code SHOW CREATE} prints, untouched, in the routine's {@link #sqlMode()}.
  * @param definitionArguments the arguments as {@link #definition()} has them, or null with it
  * @param definitionResult the result as {@link #definition()} has it, or null for a procedure or with the definition
  * @param sqlBody the body of a routine written in SQL that the database keeps parsed, as it prints it, or null
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
  * @param dependsOn see {@link DatabaseObject#dependsOn()}
+ * @param language the language a MySQL routine is written in, such as {@code SQL} or {@code JAVASCRIPT}; null on PostgreSQL
+ * @param sqlMode the SQL mode a MySQL routine was created in, as {@code SHOW CREATE} prints it, or null with the definition and on PostgreSQL
  */
-public record Routine(ObjectName name, Type type, List<Parameter> parameters, DataType returnType, boolean returnsSet, @Nullable ObjectName rowType, @Nullable Integer overload,
-    int argumentOrder, @Nullable Aggregate aggregate, @Nullable String definition, @Nullable String definitionArguments, @Nullable String definitionResult,
-    @Nullable String sqlBody, @Nullable String comment, boolean dependency, List<Reference> dependsOn) implements DatabaseObject
+public record Routine(ObjectName name, Type type, List<Parameter> parameters, @Nullable DataType returnType, boolean returnsSet, @Nullable ObjectName rowType,
+    @Nullable Integer overload, int argumentOrder, @Nullable Aggregate aggregate, @Nullable String definition, @Nullable String definitionArguments,
+    @Nullable String definitionResult, @Nullable String sqlBody, @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String language,
+    @Nullable String sqlMode) implements DatabaseObject
 {
 
     public Routine

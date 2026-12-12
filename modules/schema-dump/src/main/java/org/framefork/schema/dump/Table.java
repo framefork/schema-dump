@@ -6,6 +6,10 @@ import org.jspecify.annotations.Nullable;
 /**
  * A table: an ordinary, partitioned or foreign one.
  *
+ * <p>On MySQL, the loader reads the statement that {@code SHOW CREATE TABLE} prints and the facts of its table options; the columns, constraints, indexes
+ * and parents are empty, as the statement holds them. The {@link #type()} is {@link Type#PARTITIONED} for a partitioned table and {@link Type#ORDINARY}
+ * otherwise; {@link #partition()} is false and {@link #partitionBound()} and {@link #partitionKey()} are null, as the statement holds the partitioning.
+ *
  * @param name the table's schema and name
  * @param type what kind of table it is
  * @param unlogged whether the database writes no write-ahead log for it
@@ -20,10 +24,16 @@ import org.jspecify.annotations.Nullable;
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
  * @param dependsOn see {@link DatabaseObject#dependsOn()}
+ * @param showCreate the statement that MySQL's {@code SHOW CREATE TABLE} prints, untouched; null on PostgreSQL
+ * @param autoIncrement the next value of the {@code AUTO_INCREMENT} column, from the {@code AUTO_INCREMENT=} option of {@link #showCreate()}, or null when
+ *     it has none. It is unsigned: a counter above {@link Long#MAX_VALUE}, of a {@code bigint unsigned} column, is negative here; read it with
+ *     {@link Long#toUnsignedString(long)}.
+ * @param options the other options that {@link #showCreate()} has after the closing parenthesis of its columns, in their order; empty on PostgreSQL. The list
+ *     is best-effort: it leaves out the options in version comments, such as {@code /*!50100 TABLESPACE `t` *}{@code /}.
  */
 public record Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
-    List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn)
-    implements DatabaseObject
+    List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
+    @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options) implements DatabaseObject
 {
 
     public Table
@@ -33,12 +43,23 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
         indexes = List.copyOf(indexes);
         parents = List.copyOf(parents);
         dependsOn = List.copyOf(dependsOn);
+        options = List.copyOf(options);
     }
 
     @Override
     public ObjectKind kind()
     {
         return ObjectKind.TABLE;
+    }
+
+    /**
+     * A MySQL table option, such as {@code ENGINE=InnoDB}.
+     *
+     * @param name the option's name in upper case, such as {@code ENGINE} or {@code DEFAULT CHARSET}
+     * @param value its value as the statement has it, a string with its quotes, such as {@code 'one row per order'}
+     */
+    public record Option(String name, String value)
+    {
     }
 
     /** What kind of table a table is. */

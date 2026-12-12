@@ -52,8 +52,9 @@ class LoadOptionsTest
         assertThat(options.views()).isEqualTo(CodeMode.FULL);
         assertThat(options.routines()).isEqualTo(CodeMode.FULL);
         assertThat(options.columnAnnotations().test(null)).isFalse();
+        assertThat(options.stripTableOptions()).isFalse();
         assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
-        assertThat(options).hasToString("RenderOptions[views=FULL, routines=FULL, columnAnnotations=none]");
+        assertThat(options).hasToString("RenderOptions[views=FULL, routines=FULL, columnAnnotations=none, stripTableOptions=false]");
     }
 
     @Test

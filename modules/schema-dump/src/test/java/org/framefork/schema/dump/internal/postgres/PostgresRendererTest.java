@@ -83,9 +83,9 @@ class PostgresRendererTest
     void aViewThatOnlyAFunctionNeedsIsADependencyWithoutViews()
     {
         View view = new View(name("app", "totals"), false, List.of(column("total", AMOUNT, "the total")), "SELECT 1 AS total", List.of(), "the totals", false,
-            List.of(new Reference(ObjectKind.DOMAIN, AMOUNT.name(), Reference.Reason.COLUMN_TYPE)));
+            List.of(new Reference(ObjectKind.DOMAIN, AMOUNT.name(), Reference.Reason.COLUMN_TYPE)), null, null);
         Routine function = new Routine(name("app", "totals_of"), Routine.Type.FUNCTION, List.of(), new DataType("app.totals", name("app", "totals"), false, null), true,
-            view.name(), null, 1, null, null, null, null, null, null, false, List.of(new Reference(ObjectKind.VIEW, view.name(), Reference.Reason.ROW_TYPE)));
+            view.name(), null, 1, null, null, null, null, null, null, false, List.of(new Reference(ObjectKind.VIEW, view.name(), Reference.Reason.ROW_TYPE)), null, null);
         Domain amount = new Domain(name("app", "amount"), INTEGER, null, false, List.of(), null, "an amount", false, List.of());
         Domain unused = new Domain(name("other", "unused"), INTEGER, null, false, List.of(), null, null, true, List.of());
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app"), amount, unused, function, view));
@@ -125,7 +125,7 @@ class PostgresRendererTest
         Sequence sequence = new Sequence(name("app", "t_id_seq"), INTEGER, 1, 1, 1, 2147483647, false, List.of(name("app", "t")), null, false);
         Table table = new Table(name("app", "t"), Table.Type.ORDINARY, false, false, null, null, null,
             List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true, "nextval('t_id_seq'::regclass)", null, null)),
-            List.of(), List.of(), List.of(), null, false, List.of());
+            List.of(), List.of(), List.of(), null, false, List.of(), null, null, List.of());
 
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(sequence, table)), RenderOptions.defaults()))
             .contains("CREATE SEQUENCE app.t_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;");
@@ -137,10 +137,10 @@ class PostgresRendererTest
     {
         Routine scalar = new Routine(name("app", "f"), Routine.Type.FUNCTION, List.of(new Routine.Parameter(new Identifier("a", "a"), Routine.Mode.IN, TEXT, "'x'::text")),
             INTEGER, false, null, 2, 1, null, "CREATE OR REPLACE FUNCTION app.f(a text DEFAULT 'x'::text)\n RETURNS integer\n LANGUAGE sql\nAS $function$SELECT 1$function$\n",
-            "a text DEFAULT 'x'::text", "integer", null, null, false, List.of());
+            "a text DEFAULT 'x'::text", "integer", null, null, false, List.of(), null, null);
         DataType any = new DataType("\"any\"", name("pg_catalog", "any"), true, null);
         Routine internal = new Routine(name("app", "g"), Routine.Type.FUNCTION, List.of(new Routine.Parameter(null, Routine.Mode.IN, any, null)), INTEGER, false, null, null, 2,
-            null, null, null, null, null, null, false, List.of());
+            null, null, null, null, null, null, false, List.of(), null, null);
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(scalar, internal));
 
         assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build())).isEqualTo("""
@@ -178,7 +178,7 @@ class PostgresRendererTest
     void aReferenceToAnObjectThatTheModelDoesNotHoldFailsNamingBoth()
     {
         View view = new View(name("app", "v"), false, List.of(column("a", AMOUNT, null)), "SELECT 1", List.of(), null, false,
-            List.of(new Reference(ObjectKind.DOMAIN, AMOUNT.name(), Reference.Reason.COLUMN_TYPE)));
+            List.of(new Reference(ObjectKind.DOMAIN, AMOUNT.name(), Reference.Reason.COLUMN_TYPE)), null, null);
 
         assertThatThrownBy(() -> SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.defaults()))
             .isInstanceOf(IllegalArgumentException.class)
@@ -189,7 +189,7 @@ class PostgresRendererTest
     private static Routine setReturning(DataType argument, int argumentOrder)
     {
         return new Routine(name("app", "rows"), Routine.Type.FUNCTION, List.of(new Routine.Parameter(new Identifier("a", "a"), Routine.Mode.IN, argument, null)), INTEGER, true,
-            null, null, argumentOrder, null, null, null, null, null, null, false, List.of());
+            null, null, argumentOrder, null, null, null, null, null, null, false, List.of(), null, null);
     }
 
     private static Schema schema(String name)

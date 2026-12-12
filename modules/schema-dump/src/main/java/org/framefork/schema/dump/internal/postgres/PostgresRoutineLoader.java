@@ -172,7 +172,7 @@ final class PostgresRoutineLoader
                 rowType == null ? null : rowType.name(), routine.overload(), routine.argumentOrder(),
                 aggregate == null ? null : new Routine.Aggregate(aggregate.stateFunction(), type(types, aggregate.stateType()), aggregate.finalFunction(), aggregate.initialValue()),
                 definition == null ? null : definition.text(), definition == null ? null : definition.arguments(), definition == null ? null : definition.result(),
-                definition == null ? null : definition.sqlBody(), routine.comment(), false, rowType == null ? List.of() : List.of(rowType)));
+                definition == null ? null : definition.sqlBody(), routine.comment(), false, rowType == null ? List.of() : List.of(rowType), null, null));
         }
         return result;
     }

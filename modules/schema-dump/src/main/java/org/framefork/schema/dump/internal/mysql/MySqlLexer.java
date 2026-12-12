@@ -1,7 +1,4 @@
-package org.framefork.schema.dump.mysql;
-
-import java.util.ArrayList;
-import java.util.List;
+package org.framefork.schema.dump.internal.mysql;
 
 /**
  * Tokens of one element of MySQL's canonical DDL: {@code `identifier`}, {@code 'string'}, parentheses, commas, dots, words and numbers,
@@ -16,11 +13,6 @@ final class MySqlLexer
     MySqlLexer(String source)
     {
         this.source = source;
-    }
-
-    String source()
-    {
-        return source;
     }
 
     /** Where the lexer stands: right after the last token read, before any whitespace. */
@@ -111,15 +103,6 @@ final class MySqlLexer
         return source.substring(start, pos);
     }
 
-    String word()
-    {
-        String token = next();
-        if (token.isEmpty()) {
-            throw fail("unexpected end");
-        }
-        return token;
-    }
-
     void expect(String word)
     {
         String token = next();
@@ -165,20 +148,6 @@ final class MySqlLexer
         return source.substring(start, pos - 1);
     }
 
-    /** The comma separated tokens inside the next parentheses: {@code (10,2)} or {@code ('A','B')}. */
-    List<String> parenthesisedList()
-    {
-        MySqlLexer inner = new MySqlLexer(parenthesised());
-        List<String> result = new ArrayList<>();
-        while (!inner.done()) {
-            result.add(inner.next());
-            if (!inner.done()) {
-                inner.expect(",");
-            }
-        }
-        return result;
-    }
-
     IllegalArgumentException fail(String message)
     {
         return new IllegalArgumentException(message + " at position " + pos + " in: " + source);
@@ -187,33 +156,6 @@ final class MySqlLexer
     static String unquoteIdentifier(String token)
     {
         return token.substring(1, token.length() - 1).replace("``", "`");
-    }
-
-    /** The value of a MySQL string literal token, with MySQL's escapes and doubled quotes resolved. */
-    static String unquoteString(String token)
-    {
-        StringBuilder value = new StringBuilder();
-        for (int i = 1; i < token.length() - 1; i++) {
-            char ch = token.charAt(i);
-            if (ch == '\\' && i + 1 < token.length() - 1) {
-                char escaped = token.charAt(++i);
-                value.append(switch (escaped) {
-                    case '0' -> '\0';
-                    case 'b' -> '\b';
-                    case 'n' -> '\n';
-                    case 'r' -> '\r';
-                    case 't' -> '\t';
-                    case 'Z' -> '\u001A';
-                    default -> escaped;
-                });
-            } else if (ch == '\'' && i + 1 < token.length() - 1 && token.charAt(i + 1) == '\'') {
-                value.append('\'');
-                i++;
-            } else {
-                value.append(ch);
-            }
-        }
-        return value.toString();
     }
 
     private void skipWhitespace()

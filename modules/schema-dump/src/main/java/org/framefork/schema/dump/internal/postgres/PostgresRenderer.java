@@ -32,8 +32,6 @@ import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.Sequence;
-import org.framefork.schema.dump.SnapshotFile;
-import org.framefork.schema.dump.SnapshotObject;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.format.Annotations;
@@ -41,10 +39,12 @@ import org.framefork.schema.dump.format.ColumnAnnotation;
 import org.framefork.schema.dump.format.PostgresBodyQuote;
 import org.framefork.schema.dump.format.PostgresRoutinePlaceholder;
 import org.framefork.schema.dump.format.PostgresViewPlaceholder;
+import org.framefork.schema.dump.internal.RenderedFile;
+import org.framefork.schema.dump.internal.RenderedObject;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Writes a PostgreSQL {@link SchemaModel} as DDL, laid out by {@link SnapshotFile}.
+ * Writes a PostgreSQL {@link SchemaModel} as DDL, laid out by {@link RenderedFile}.
  *
  * <p>Names of objects and of types outside {@code pg_catalog} come with their schema. Expressions are the text PostgreSQL printed for them.
  *
@@ -91,7 +91,7 @@ public final class PostgresRenderer
 
         Set<ObjectName> selectedRelations = selected.stream().filter(object -> object instanceof Table || object instanceof View).map(DatabaseObject::name).collect(Collectors.toSet());
         Set<Routine> tableRoutines = tableRoutines(selected.stream().filter(Routine.class::isInstance).map(Routine.class::cast).toList());
-        List<SnapshotObject> objects = new ArrayList<>();
+        List<RenderedObject> objects = new ArrayList<>();
         for (DatabaseObject object : selected) {
             switch (object) {
                 case Schema schema -> objects.add(schema(schema));
@@ -119,7 +119,7 @@ public final class PostgresRenderer
             case Domain domain -> domain(domain, true);
             default -> throw new IllegalArgumentException("The " + kind(object) + " " + object.name() + " cannot be in the file only as a dependency");
         }));
-        return SnapshotFile.join(objects);
+        return RenderedFile.join(objects);
     }
 
     /** What a reference points to: an object by kind and name. Routines are left out, as overloads share them. */
@@ -174,21 +174,21 @@ public final class PostgresRenderer
         return result;
     }
 
-    private static SnapshotObject schema(Schema schema)
+    private static RenderedObject schema(Schema schema)
     {
         String quoted = schema.name().quotedName();
-        return SnapshotObject.of(SnapshotObject.Kind.SCHEMA, schema.name().schema(), schema.name().name(), "CREATE SCHEMA IF NOT EXISTS " + quoted + comment("SCHEMA", quoted, schema.comment()));
+        return RenderedObject.of(ObjectKind.SCHEMA, schema.name().schema(), schema.name().name(), "CREATE SCHEMA IF NOT EXISTS " + quoted + comment("SCHEMA", quoted, schema.comment()));
     }
 
-    private static SnapshotObject enumType(EnumType type)
+    private static RenderedObject enumType(EnumType type)
     {
         String statement = "CREATE TYPE " + type.name().sql() + " AS ENUM (" + type.labels().stream().map(PostgresRenderer::literal).collect(Collectors.joining(", ")) + ")"
             + comment("TYPE", type.name().sql(), type.comment());
-        return new SnapshotObject(type.name().schema(), type.name().name(), SnapshotObject.Kind.TYPE, List.of(), statement);
+        return new RenderedObject(type.name().schema(), type.name().name(), ObjectKind.TYPE, List.of(), statement);
     }
 
     /** @param onlyColumns whether the file holds the type only for the rows a function returns */
-    private static SnapshotObject compositeType(CompositeType type, boolean onlyColumns)
+    private static RenderedObject compositeType(CompositeType type, boolean onlyColumns)
     {
         boolean dependency = onlyColumns || type.dependency();
         StringBuilder statement = new StringBuilder("CREATE TYPE ").append(type.name().sql()).append(" AS ").append(lines(type.attributes().stream().map(PostgresRenderer::item).toList()))
@@ -200,10 +200,10 @@ public final class PostgresRenderer
         if (dependency) {
             headers.add(Annotations.line(Annotations.NOT_GENERATED));
         }
-        return new SnapshotObject(type.name().schema(), type.name().name(), SnapshotObject.Kind.TYPE, headers, statement.toString());
+        return new RenderedObject(type.name().schema(), type.name().name(), ObjectKind.TYPE, headers, statement.toString());
     }
 
-    private static SnapshotObject rangeType(RangeType range)
+    private static RenderedObject rangeType(RangeType range)
     {
         List<String> headers = new ArrayList<>();
         for (String header : new @Nullable String[] {arrayTypeAnnotation(range.subtype()), arrayTypeAnnotation(range.name(), range.arrayType()),
@@ -215,11 +215,11 @@ public final class PostgresRenderer
         String statement = "CREATE TYPE " + range.name().sql() + " AS RANGE (SUBTYPE = " + range.subtype().sql()
             + (range.multirangeSelected() ? ", MULTIRANGE_TYPE_NAME = " + range.multirange().sql() : "") + ")"
             + (range.dependency() ? "" : comment("TYPE", range.name().sql(), range.comment()));
-        return new SnapshotObject(range.name().schema(), range.name().name(), SnapshotObject.Kind.TYPE, headers, statement);
+        return new RenderedObject(range.name().schema(), range.name().name(), ObjectKind.TYPE, headers, statement);
     }
 
     /** @param dependency whether the file holds the domain only because a rendered object needs it */
-    private static SnapshotObject domain(Domain domain, boolean dependency)
+    private static RenderedObject domain(Domain domain, boolean dependency)
     {
         List<String> headers = new ArrayList<>();
         String arrayType = arrayTypeAnnotation(domain.baseType());
@@ -246,20 +246,20 @@ public final class PostgresRenderer
         if (!dependency) {
             statement.append(comment("DOMAIN", domain.name().sql(), domain.comment()));
         }
-        return new SnapshotObject(domain.name().schema(), domain.name().name(), SnapshotObject.Kind.DOMAIN, headers, statement.toString());
+        return new RenderedObject(domain.name().schema(), domain.name().name(), ObjectKind.DOMAIN, headers, statement.toString());
     }
 
-    private static SnapshotObject sequence(Sequence sequence)
+    private static RenderedObject sequence(Sequence sequence)
     {
         String quoted = sequence.name().sql();
         String statement = "CREATE SEQUENCE " + quoted + " AS " + sequence.dataType().sql()
             + " START " + sequence.start() + " INCREMENT " + sequence.increment()
             + " MINVALUE " + sequence.minValue() + " MAXVALUE " + sequence.maxValue() + (sequence.cycle() ? " CYCLE" : "")
             + comment("SEQUENCE", quoted, sequence.comment());
-        return SnapshotObject.of(SnapshotObject.Kind.SEQUENCE, sequence.name().schema(), sequence.name().name(), statement);
+        return RenderedObject.of(ObjectKind.SEQUENCE, sequence.name().schema(), sequence.name().name(), statement);
     }
 
-    private static SnapshotObject table(Table table)
+    private static RenderedObject table(Table table)
     {
         if (table.dependency()) {
             return rowTable(table);
@@ -302,20 +302,20 @@ public final class PostgresRenderer
         }
         statement.append(comment(foreign ? "FOREIGN TABLE" : "TABLE", quoted, table.comment()));
         statement.append(columnComments(quoted, table.columns()));
-        return new SnapshotObject(table.name().schema(), table.name().name(), SnapshotObject.Kind.TABLE, headers, statement.toString());
+        return new RenderedObject(table.name().schema(), table.name().name(), ObjectKind.TABLE, headers, statement.toString());
     }
 
     /** A table that the file holds only for the rows a function returns: an ordinary table with the columns. */
-    private static SnapshotObject rowTable(Table table)
+    private static RenderedObject rowTable(Table table)
     {
         List<String> headers = new ArrayList<>(arrayTypeAnnotations(table.columns()));
         headers.add(Annotations.line(Annotations.NOT_GENERATED));
         String statement = "CREATE TABLE " + table.name().sql() + " " + lines(table.columns().stream().map(PostgresRenderer::item).toList());
-        return new SnapshotObject(table.name().schema(), table.name().name(), SnapshotObject.Kind.TABLE, headers, statement);
+        return new RenderedObject(table.name().schema(), table.name().name(), ObjectKind.TABLE, headers, statement);
     }
 
     /** @param onlyColumns whether the file holds the view only for the rows a function returns */
-    private static SnapshotObject view(View view, boolean onlyColumns, RenderOptions options)
+    private static RenderedObject view(View view, boolean onlyColumns, RenderOptions options)
     {
         boolean dependency = onlyColumns || view.dependency();
         String quoted = view.name().sql();
@@ -349,7 +349,7 @@ public final class PostgresRenderer
             statement.append(comment(kind, quoted, view.comment()));
             statement.append(columnComments(quoted, view.columns()));
         }
-        return new SnapshotObject(view.name().schema(), view.name().name(), view.materialized() ? SnapshotObject.Kind.MATERIALIZED_VIEW : SnapshotObject.Kind.VIEW, headers,
+        return new RenderedObject(view.name().schema(), view.name().name(), view.materialized() ? ObjectKind.MATERIALIZED_VIEW : ObjectKind.VIEW, headers,
             statement.toString());
     }
 
@@ -365,7 +365,7 @@ public final class PostgresRenderer
     }
 
     /** @param table whether the routine gets {@link Annotations#TABLE} */
-    private static SnapshotObject routine(Routine routine, boolean table, CodeMode mode)
+    private static RenderedObject routine(Routine routine, boolean table, CodeMode mode)
     {
         Routine.Aggregate aggregate = routine.aggregate();
         List<String> inputTypes = routine.argumentTypes().stream().map(DataType::sql).toList();
@@ -379,7 +379,7 @@ public final class PostgresRenderer
         }
         String statement;
         if (aggregate != null) {
-            headers.add(Annotations.line(Annotations.RETURNS, routine.returnType().sql()));
+            headers.add(Annotations.line(Annotations.RETURNS, returnType(routine).sql()));
             statement = aggregateStatement(routine, aggregate);
         } else if (mode == CodeMode.FULL) {
             statement = declaration(routine) + "\n" + code(Objects.requireNonNull(routine.definition(), () -> "the definition of " + routine.name()),
@@ -392,7 +392,7 @@ public final class PostgresRenderer
             case PROCEDURE -> "PROCEDURE";
             case FUNCTION -> "FUNCTION";
         };
-        return new SnapshotObject(routine.name().schema(), routine.name().name() + signature, routine.type() == Routine.Type.PROCEDURE ? SnapshotObject.Kind.PROCEDURE : SnapshotObject.Kind.FUNCTION,
+        return new RenderedObject(routine.name().schema(), routine.name().name() + signature, routine.type() == Routine.Type.PROCEDURE ? ObjectKind.PROCEDURE : ObjectKind.FUNCTION,
             headers, statement + comment(type, routine.name().sql() + signature, routine.comment()));
     }
 
@@ -400,7 +400,7 @@ public final class PostgresRenderer
     {
         Set<String> headers = new LinkedHashSet<>();
         List<DataType> types = new ArrayList<>(routine.parameters().stream().map(Routine.Parameter::type).toList());
-        types.add(routine.returnType());
+        types.add(returnType(routine));
         for (DataType type : types) {
             String header = arrayTypeAnnotation(type);
             if (header != null) {
@@ -417,7 +417,7 @@ public final class PostgresRenderer
             .append(routine.parameters().stream().filter(parameter -> parameter.mode() != Routine.Mode.TABLE).map(PostgresRenderer::item).collect(Collectors.joining(", ", "(", ")")));
         if (routine.type() != Routine.Type.PROCEDURE) {
             List<String> columns = routine.parameters().stream().filter(parameter -> parameter.mode() == Routine.Mode.TABLE).map(PostgresRenderer::item).toList();
-            result.append(" RETURNS ").append(!columns.isEmpty() ? "TABLE(" + String.join(", ", columns) + ")" : (routine.returnsSet() ? "SETOF " : "") + routine.returnType().sql());
+            result.append(" RETURNS ").append(!columns.isEmpty() ? "TABLE(" + String.join(", ", columns) + ")" : (routine.returnsSet() ? "SETOF " : "") + returnType(routine).sql());
         }
         return result.toString();
     }
@@ -450,8 +450,14 @@ public final class PostgresRenderer
         Set<String> names = new HashSet<>();
         boolean refused = routine.parameters().stream().map(Routine.Parameter::name).anyMatch(name -> name != null && !names.add(name.sql()))
             || routine.parameters().stream().anyMatch(parameter -> !isPlpgsqlParameter(parameter.type()))
-            || !(isPlpgsqlParameter(routine.returnType()) || PLPGSQL_RESULTS.contains(routine.returnType().name().name()));
+            || !(isPlpgsqlParameter(returnType(routine)) || PLPGSQL_RESULTS.contains(returnType(routine).name().name()));
         return refused ? PostgresRoutinePlaceholder.INTERNAL : PostgresRoutinePlaceholder.PLPGSQL;
+    }
+
+    /** What a routine returns, which PostgreSQL states for every one, {@code void} for a procedure. */
+    private static DataType returnType(Routine routine)
+    {
+        return Objects.requireNonNull(routine.returnType(), () -> "the result of " + routine.name());
     }
 
     private static boolean isPlpgsqlParameter(DataType type)

@@ -3,6 +3,7 @@ package org.framefork.schema.dump;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import org.framefork.schema.dump.internal.mysql.MySqlLoader;
 import org.framefork.schema.dump.internal.postgres.PostgresLoader;
 
 /**
@@ -19,14 +20,15 @@ public final class SchemaLoader
     /**
      * The objects that the options select, and the ones those need, marked as {@link DatabaseObject#dependency()}.
      *
-     * @throws SQLFeatureNotSupportedException for a database other than PostgreSQL
+     * @throws SQLFeatureNotSupportedException for a database other than MySQL and PostgreSQL
      */
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
     {
         String product = connection.getMetaData().getDatabaseProductName();
-        if (product.equals("PostgreSQL")) {
-            return PostgresLoader.load(connection, options);
-        }
-        throw new SQLFeatureNotSupportedException("The loader reads PostgreSQL only, not " + product + "; dump MySQL with MySqlSchemaDumper");
+        return switch (product) {
+            case "MySQL" -> MySqlLoader.load(connection, options);
+            case "PostgreSQL" -> PostgresLoader.load(connection, options);
+            default -> throw new SQLFeatureNotSupportedException("The loader reads MySQL and PostgreSQL, not " + product);
+        };
     }
 }
