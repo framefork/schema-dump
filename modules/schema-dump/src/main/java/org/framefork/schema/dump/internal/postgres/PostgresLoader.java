@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DatabaseObject;
+import org.framefork.schema.dump.DependencyLoadMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.Identifier;
@@ -38,9 +39,12 @@ import org.jspecify.annotations.Nullable;
  * without their schema, so the loader never changes the {@code search_path}.
  *
  * <p>Besides the objects the options select, it loads as dependencies the tables, views and composite types whose rows a selected function returns, and the
- * domains that a loaded column or domain is of. It leaves out what extensions own, unless {@link LoadOptions#extensionObjects()} says otherwise.
+ * domains that a loaded column or domain is of, unless {@link LoadOptions#dependencies()} is {@link DependencyLoadMode#IGNORE}. It leaves out what
+ * extensions own, unless {@link LoadOptions#extensionObjects()} says otherwise. It skips the queries of the kinds that {@link LoadOptions#kinds()} leaves
+ * out, except the domains, whose names the references of the loaded columns need.
  *
- * <p>Any role that can connect can load. It uses {@code java.sql} only; the caller brings the JDBC driver.
+ * <p>Any role that can connect can load, and the catalog shows it every definition, so {@link LoadOptions#unreadableDefinitions()} changes nothing. It
+ * uses {@code java.sql} only; the caller brings the JDBC driver.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaLoader} is the API.
  */
@@ -175,30 +179,52 @@ public final class PostgresLoader
         PostgresCatalog catalog = new PostgresCatalog(connection);
         PostgresExtensionObjects leftOut = PostgresExtensionObjects.leftOut(catalog, options.extensionObjects());
 
-        List<Relation> relations = new ArrayList<>(catalog.inSchemas(RELATIONS, schemas, row -> relation(row, false)).stream()
-            .filter(relation -> options.selects(relation.name().schema(), relation.name().name()) && !leftOut.relations().contains(relation.oid())).toList());
-        List<PostgresTypeLoader.TypeRow> types = new ArrayList<>(PostgresTypeLoader.types(catalog, schemas, options, leftOut));
-        List<PostgresRoutineLoader.RoutineRow> routines = PostgresRoutineLoader.routines(catalog, schemas, options, leftOut);
+        Set<ObjectKind> kinds = options.kinds();
+        boolean withRelations = kinds.contains(ObjectKind.TABLE) || kinds.contains(ObjectKind.VIEW) || kinds.contains(ObjectKind.MATERIALIZED_VIEW);
+        List<Relation> relations = new ArrayList<>(!withRelations ? List.of() : catalog.inSchemas(RELATIONS, schemas, row -> relation(row, false)).stream()
+            .filter(relation -> kinds.contains(relation.objectKind()) && options.selects(relation.name().schema(), relation.name().name())
+                && !leftOut.relations().contains(relation.oid()))
+            .toList());
+        List<PostgresTypeLoader.TypeRow> types = new ArrayList<>(kinds.contains(ObjectKind.TYPE) ? PostgresTypeLoader.types(catalog, schemas, options, leftOut) : List.of());
+        List<PostgresRoutineLoader.RoutineRow> routines = kinds.contains(ObjectKind.FUNCTION) || kinds.contains(ObjectKind.PROCEDURE)
+            ? PostgresRoutineLoader.routines(catalog, schemas, options, leftOut)
+            : List.of();
         // The rows that a selected function returns, also of what the options do not select.
         Set<Long> rowRelations = routines.stream().map(PostgresRoutineLoader.RoutineRow::rowRelation).filter(oid -> oid != 0).collect(Collectors.toSet());
         Stream.concat(relations.stream().map(Relation::oid), types.stream().map(PostgresTypeLoader.TypeRow::relation)).forEach(rowRelations::remove);
-        relations.addAll(catalog.byOid(RELATIONS_BY_OID, rowRelations, row -> relation(row, true)).values().stream().flatMap(List::stream).toList());
-        types.addAll(PostgresTypeLoader.dependencyComposites(catalog, rowRelations));
+        List<Relation> rowRelationDependencies = catalog.byOid(RELATIONS_BY_OID, rowRelations, row -> relation(row, true)).values().stream().flatMap(List::stream).toList();
+        List<PostgresTypeLoader.TypeRow> rowTypeDependencies = PostgresTypeLoader.dependencyComposites(catalog, rowRelations);
+        if (options.dependencies() == DependencyLoadMode.LOAD) {
+            relations.addAll(rowRelationDependencies);
+            types.addAll(rowTypeDependencies);
+        }
 
         List<Long> relationOids = Stream.concat(relations.stream().map(Relation::oid), types.stream().map(PostgresTypeLoader.TypeRow::relation)).toList();
         Map<Long, List<Column>> columns = catalog.byOid(COLUMNS, relationOids, PostgresLoader::column);
-        List<Domain> domains = PostgresTypeLoader.domains(catalog, schemas, options, leftOut, columns.values().stream().flatMap(List::stream).map(column -> column.type().name()).toList());
-        ColumnTypes columnTypes = new ColumnTypes(domains.stream().map(Domain::name).collect(Collectors.toSet()));
+        List<ObjectName> columnTypeNames = columns.values().stream().flatMap(List::stream).map(column -> column.type().name()).toList();
+        PostgresTypeLoader.Domains domains = kinds.contains(ObjectKind.DOMAIN) || !columnTypeNames.isEmpty()
+            ? PostgresTypeLoader.domains(catalog, schemas, options, leftOut, columnTypeNames)
+            : new PostgresTypeLoader.Domains(List.of(), Set.of());
+        ColumnTypes columnTypes = new ColumnTypes(domains.all());
+        // A function's reference to its rows stays without the dependency it points to.
         Map<Long, Reference> rowTypes = new HashMap<>();
-        relations.forEach(relation -> rowTypes.put(relation.oid(), new Reference(relation.objectKind(), relation.name(), Reference.Reason.ROW_TYPE)));
-        types.stream().filter(PostgresTypeLoader.TypeRow::composite).forEach(type -> rowTypes.put(type.relation(), new Reference(ObjectKind.TYPE, type.name(), Reference.Reason.ROW_TYPE)));
+        Stream.concat(relations.stream(), rowRelationDependencies.stream())
+            .forEach(relation -> rowTypes.put(relation.oid(), new Reference(relation.objectKind(), relation.name(), Reference.Reason.ROW_TYPE)));
+        Stream.concat(types.stream(), rowTypeDependencies.stream()).filter(PostgresTypeLoader.TypeRow::composite)
+            .forEach(type -> rowTypes.put(type.relation(), new Reference(ObjectKind.TYPE, type.name(), Reference.Reason.ROW_TYPE)));
 
         List<DatabaseObject> objects = new ArrayList<>();
-        objects.addAll(schemas(catalog, schemas));
+        if (kinds.contains(ObjectKind.SCHEMA)) {
+            objects.addAll(schemas(catalog, schemas));
+        }
         objects.addAll(PostgresTypeLoader.enumsAndComposites(catalog, types, columns, columnTypes));
-        objects.addAll(PostgresTypeLoader.ranges(catalog, schemas, options, leftOut));
-        objects.addAll(domains);
-        objects.addAll(sequences(catalog, schemas, options, leftOut));
+        if (kinds.contains(ObjectKind.TYPE)) {
+            objects.addAll(PostgresTypeLoader.ranges(catalog, schemas, options, leftOut));
+        }
+        objects.addAll(domains.loaded());
+        if (kinds.contains(ObjectKind.SEQUENCE)) {
+            objects.addAll(sequences(catalog, schemas, options, leftOut));
+        }
         objects.addAll(tables(catalog, relations.stream().filter(relation -> !relation.isView()).toList(), columns, columnTypes));
         objects.addAll(PostgresRoutineLoader.objects(catalog, routines, rowTypes));
         objects.addAll(views(catalog, relations.stream().filter(Relation::isView).toList(), columns, columnTypes));

@@ -32,7 +32,8 @@ public sealed interface DatabaseObject permits Schema, EnumType, CompositeType, 
 
     /**
      * The objects of the model that this one needs: the rows a function returns, and the domains that a column or a domain is of. Every reference points
-     * to an object of the same model. Other kinds of use, such as foreign keys or the types of parameters, are not recorded yet.
+     * to an object of the same model, unless the model was loaded with {@link DependencyLoadMode#IGNORE}, which leaves the objects that only the selected
+     * ones need out of it. Other kinds of use, such as foreign keys or the types of parameters, are not recorded.
      */
     default List<Reference> dependsOn()
     {

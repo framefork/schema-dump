@@ -15,6 +15,9 @@ import org.framefork.schema.dump.internal.postgres.PostgresRenderer;
  * <p>The file holds one statement per object, with the comment lines above it that carry what SQL cannot state, see
  * {@link org.framefork.schema.dump.format.Annotations}. The objects come by kind (schemas, types, domains, sequences, tables, functions, procedures,
  * views, materialized views), then by schema, then by name, in Unicode code point order. A blank line separates them, and a line break ends the file.
+ *
+ * <p>A PostgreSQL sequence that a serial column names, {@code <table>_<column>_seq}, is in the file only when every table and view of the model with such a
+ * column is a selected one that the file holds; otherwise the file leaves it out, as it goes with its column.
  */
 public final class SchemaRenderer
 {

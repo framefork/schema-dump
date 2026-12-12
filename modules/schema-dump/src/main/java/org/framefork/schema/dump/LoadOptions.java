@@ -2,8 +2,11 @@ package org.framefork.schema.dump;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
@@ -18,6 +21,9 @@ public final class LoadOptions
     private final List<String> includes;
     private final List<String> excludes;
     private final boolean extensionObjects;
+    private final Set<ObjectKind> kinds;
+    private final UnreadableDefinitionMode unreadableDefinitions;
+    private final DependencyLoadMode dependencies;
     private final List<Pattern> includePatterns;
     private final List<Pattern> excludePatterns;
 
@@ -27,11 +33,17 @@ public final class LoadOptions
         this.includes = List.copyOf(builder.includes);
         this.excludes = List.copyOf(builder.excludes);
         this.extensionObjects = builder.extensionObjects;
+        this.kinds = Collections.unmodifiableSet(EnumSet.copyOf(builder.kinds));
+        this.unreadableDefinitions = builder.unreadableDefinitions;
+        this.dependencies = builder.dependencies;
         this.includePatterns = this.includes.stream().map(Pattern::compile).toList();
         this.excludePatterns = this.excludes.stream().map(Pattern::compile).toList();
     }
 
-    /** Every object of the connection's default schemas, without what extensions own. */
+    /**
+     * Every object of the connection's default schemas, without what extensions own, and the objects they need; the load fails on a definition that the
+     * user may not read.
+     */
     public static LoadOptions defaults()
     {
         return builder().build();
@@ -67,6 +79,35 @@ public final class LoadOptions
     }
 
     /**
+     * The kinds of objects to select; every kind by default. The loader skips the catalog queries of the kinds it leaves out, such as the selects of views
+     * or the bodies of routines. A dependency is loaded whatever its kind, as {@link #dependencies()} says. An aggregate is a {@link ObjectKind#FUNCTION}.
+     *
+     * <p>A PostgreSQL sequence that a serial column names stays out of the file unless every table and view with such a column is in it too, see
+     * {@link SchemaRenderer}. So without {@link ObjectKind#TABLE} or {@link ObjectKind#VIEW}, the file leaves out the sequences of the serial columns of
+     * that kind, even with {@link ObjectKind#SEQUENCE}.
+     *
+     * <p>On MySQL, a schema holds the default collation that the renderer leaves out of the types of routines. With {@link ObjectKind#FUNCTION} or
+     * {@link ObjectKind#PROCEDURE} but without {@link ObjectKind#SCHEMA}, the loader reads the schemas anyway, as dependencies, so the routines are
+     * written as with every kind.
+     */
+    public Set<ObjectKind> kinds()
+    {
+        return kinds;
+    }
+
+    /** What the loader does with an object whose definition the user may not read. {@link UnreadableDefinitionMode#FAIL} by default. */
+    public UnreadableDefinitionMode unreadableDefinitions()
+    {
+        return unreadableDefinitions;
+    }
+
+    /** Whether the loader reads the objects that the selected ones need. {@link DependencyLoadMode#LOAD} by default. */
+    public DependencyLoadMode dependencies()
+    {
+        return dependencies;
+    }
+
+    /**
      * Whether the options select the object: it matches one of the {@link #includes()}, or there are none, and none of the {@link #excludes()}. Schemas are
      * not subject to the patterns: the loader reads the ones {@link #schemas()} names.
      *
@@ -86,19 +127,23 @@ public final class LoadOptions
             && schemas.equals(that.schemas)
             && includes.equals(that.includes)
             && excludes.equals(that.excludes)
-            && extensionObjects == that.extensionObjects;
+            && extensionObjects == that.extensionObjects
+            && kinds.equals(that.kinds)
+            && unreadableDefinitions == that.unreadableDefinitions
+            && dependencies == that.dependencies;
     }
 
     @Override
     public int hashCode()
     {
-        return Objects.hash(schemas, includes, excludes, extensionObjects);
+        return Objects.hash(schemas, includes, excludes, extensionObjects, kinds, unreadableDefinitions, dependencies);
     }
 
     @Override
     public String toString()
     {
-        return "LoadOptions[schemas=" + schemas + ", includes=" + includes + ", excludes=" + excludes + ", extensionObjects=" + extensionObjects + "]";
+        return "LoadOptions[schemas=" + schemas + ", includes=" + includes + ", excludes=" + excludes + ", extensionObjects=" + extensionObjects + ", kinds="
+            + kinds + ", unreadableDefinitions=" + unreadableDefinitions + ", dependencies=" + dependencies + "]";
     }
 
     /** Builds {@link LoadOptions}. */
@@ -109,6 +154,9 @@ public final class LoadOptions
         private final List<String> includes = new ArrayList<>();
         private final List<String> excludes = new ArrayList<>();
         private boolean extensionObjects;
+        private EnumSet<ObjectKind> kinds = EnumSet.allOf(ObjectKind.class);
+        private UnreadableDefinitionMode unreadableDefinitions = UnreadableDefinitionMode.FAIL;
+        private DependencyLoadMode dependencies = DependencyLoadMode.LOAD;
 
         private Builder()
         {
@@ -171,6 +219,36 @@ public final class LoadOptions
         public Builder extensionObjects(boolean extensionObjects)
         {
             this.extensionObjects = extensionObjects;
+            return this;
+        }
+
+        /** Replaces the kinds to select, which are every kind by default. */
+        public Builder kinds(ObjectKind... kinds)
+        {
+            return kinds(List.of(kinds));
+        }
+
+        /**
+         * Replaces the kinds to select, which are every kind by default.
+         *
+         * @throws NullPointerException when one of them is null
+         */
+        public Builder kinds(Collection<ObjectKind> kinds)
+        {
+            kinds.forEach(value -> Objects.requireNonNull(value, "kind"));
+            this.kinds = kinds.isEmpty() ? EnumSet.noneOf(ObjectKind.class) : EnumSet.copyOf(kinds);
+            return this;
+        }
+
+        public Builder unreadableDefinitions(UnreadableDefinitionMode mode)
+        {
+            this.unreadableDefinitions = Objects.requireNonNull(mode, "mode");
+            return this;
+        }
+
+        public Builder dependencies(DependencyLoadMode mode)
+        {
+            this.dependencies = Objects.requireNonNull(mode, "mode");
             return this;
         }
 

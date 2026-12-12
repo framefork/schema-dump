@@ -1,6 +1,7 @@
 package org.framefork.schema.dump.postgres.testing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,14 +19,22 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
+import org.framefork.schema.dump.DatabaseObject;
+import org.framefork.schema.dump.DependencyLoadMode;
+import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.SchemaLoader;
+import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.SchemaRenderer;
+import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -121,9 +130,9 @@ abstract class PostgresGoldenSuite
         cases.add(of("routines", "signatures_excludes-reporting-ids-over-and-mixed-reported-multi", load("routines").excludes("app_reporting\\.(ids|over)|app\\.(mixed|reported_multi)"),
             Modes.SIGNATURES));
         for (String fixture : allFixtures()) {
-            cases.add(new Case(fixture, "schema-dump-defaults", load(fixture).build(), RenderOptions.defaults(), null));
+            cases.add(new Case(fixture, "schema-dump-defaults", LoadOptions.builder().schemas(schemas(fixture)).build(), RenderOptions.defaults(), null));
         }
-        cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.defaults(), Modes.SIGNATURES.render(), "app_reporting"));
+        cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).build(), Modes.SIGNATURES.render(), "app_reporting"));
         return cases;
     }
 
@@ -137,9 +146,10 @@ abstract class PostgresGoldenSuite
         return new Case(fixture, optionsId, load.build(), modes.render(), null);
     }
 
+    /** The fixture's schemas, with the load options of jooq-schema-snapshot, which load an object whose definition the user may not read as a signature. */
     private static LoadOptions.Builder load(String fixture) throws IOException
     {
-        return LoadOptions.builder().schemas(schemas(fixture));
+        return LoadOptions.builder().schemas(schemas(fixture)).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE);
     }
 
     @BeforeAll
@@ -178,6 +188,71 @@ abstract class PostgresGoldenSuite
         return Stream.concat(
             cases.stream().map(each -> DynamicTest.dynamicTest(GoldenFiles.fileName(each.fixture(), each.optionsId()), () -> golden.check(each.fixture(), each.optionsId(), dump(each)))),
             Stream.of(DynamicTest.dynamicTest("no other golden files", () -> golden.checkNoOtherFiles(fileNames))));
+    }
+
+    @Test
+    void theDependencyObjectsAreLoadedOrLeftOut() throws Exception
+    {
+        LoadOptions.Builder load = LoadOptions.builder().schemas(schemas("routines")).excludes("app\\.(over|over_rows|customers|span|reported|customer_view|state)");
+        try (Connection connection = connection("routines")) {
+            SchemaModel loaded = SchemaLoader.load(connection, load.dependencies(DependencyLoadMode.LOAD).build());
+            SchemaModel ignored = SchemaLoader.load(connection, load.dependencies(DependencyLoadMode.IGNORE).build());
+
+            assertThat(loaded.objects()).anyMatch(DatabaseObject::dependency);
+            assertThat(ignored.objects()).noneMatch(DatabaseObject::dependency);
+            assertThat(ignored.objects()).hasSize((int) loaded.objects().stream().filter(object -> !object.dependency()).count());
+            assertThatThrownBy(() -> SchemaRenderer.render(ignored, Modes.SIGNATURES.render()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("which the model does not hold. Load the model with the dependency mode load, or render it with the dependency mode skip");
+            RenderOptions skip = RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true)
+                .dependencies(DependencyRenderMode.SKIP).build();
+            assertThat(SchemaRenderer.render(ignored, skip)).isEqualTo(SchemaRenderer.render(loaded, skip));
+        }
+    }
+
+    @Test
+    void theKindsSelectWhatTheLoaderReads() throws Exception
+    {
+        try (Connection connection = connection("routines")) {
+            SchemaModel tables = SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas("routines")).kinds(ObjectKind.TABLE).build());
+            SchemaModel routines = SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas("routines")).kinds(ObjectKind.FUNCTION, ObjectKind.PROCEDURE).build());
+
+            assertThat(tables.objects()).isNotEmpty().allSatisfy(object -> assertThat(object.kind() == ObjectKind.TABLE || object.dependency()).isTrue());
+            assertThat(routines.objects()).isNotEmpty().filteredOn(object -> !object.dependency()).allSatisfy(object -> assertThat(object).isInstanceOf(Routine.class));
+        }
+    }
+
+    /** The renderer leaves out the sequence of a serial column whose table the file does not hold, also when the kinds leave out the tables. */
+    @Test
+    void theSequenceOfASerialColumnGoesWithItsTable() throws Exception
+    {
+        try (Connection connection = connection("sequences")) {
+            String all = SchemaRenderer.render(SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas("sequences")).build()), Modes.FULL.render());
+            String sequences = SchemaRenderer.render(SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas("sequences")).kinds(ObjectKind.SEQUENCE).build()),
+                Modes.FULL.render());
+
+            assertThat(all).contains("CREATE SEQUENCE app.serials_id_seq ", "CREATE SEQUENCE app.plain ");
+            assertThat(sequences).contains("CREATE SEQUENCE app.plain ").doesNotContain("CREATE SEQUENCE app.serials_id_seq ", "CREATE TABLE");
+        }
+    }
+
+    /** A load of some kinds holds what a load of every kind holds of those kinds, besides the dependencies. */
+    @Test
+    void aLoadOfSomeKindsHoldsWhatAFullLoadHoldsOfThem() throws Exception
+    {
+        List<Set<ObjectKind>> kindSets = List.of(Set.of(ObjectKind.TABLE), Set.of(ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW), Set.of(ObjectKind.FUNCTION),
+            Set.of(ObjectKind.PROCEDURE), Set.of(ObjectKind.TYPE, ObjectKind.DOMAIN), Set.of(ObjectKind.SEQUENCE, ObjectKind.SCHEMA));
+        for (String fixture : List.of("routines", "types", "views", "sequences", "constraints")) {
+            try (Connection connection = connection(fixture)) {
+                SchemaModel full = SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas(fixture)).build());
+                for (Set<ObjectKind> kinds : kindSets) {
+                    SchemaModel some = SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas(fixture)).kinds(kinds).build());
+
+                    assertThat(some.objects().stream().filter(object -> !object.dependency()).toList()).as(fixture + " " + kinds)
+                        .containsExactlyInAnyOrderElementsOf(full.objects().stream().filter(object -> kinds.contains(object.kind()) && !object.dependency()).toList());
+                }
+            }
+        }
     }
 
     String dump(Case each) throws SQLException

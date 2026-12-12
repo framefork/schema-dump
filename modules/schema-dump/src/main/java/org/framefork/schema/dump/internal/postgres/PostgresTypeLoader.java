@@ -11,10 +11,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.CompositeType;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.DatabaseObject;
+import org.framefork.schema.dump.DependencyLoadMode;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.EnumType;
 import org.framefork.schema.dump.LoadOptions;
@@ -173,7 +175,7 @@ final class PostgresTypeLoader
             boolean selected = options.selects(range.name().schema(), range.name().name());
             // PostgreSQL creates the functions of the multirange type in the schema of the range type.
             boolean multirangeSelected = options.selects(range.name().schema(), range.multirange().name());
-            if (leftOut.types().contains(range.oid()) || (!selected && !multirangeSelected)) {
+            if (leftOut.types().contains(range.oid()) || (!selected && !multirangeSelected) || (!selected && options.dependencies() == DependencyLoadMode.IGNORE)) {
                 continue;
             }
             DataType subtype = Objects.requireNonNull(subtypes.get(range.subtype()), "the subtype of a range type");
@@ -187,11 +189,18 @@ final class PostgresTypeLoader
     }
 
     /**
-     * The domains the options select, and the other domains that those or the loaded columns are of, as dependencies.
+     * The domains of the database.
      *
-     * @param usedTypes the types of the loaded columns
+     * @param loaded the domains the options select, and with {@link DependencyLoadMode#LOAD} the other domains that those or the loaded columns are of, as
+     *     dependencies
+     * @param all the names of every domain of the database, which a reference to a domain points to, loaded or not
      */
-    static List<Domain> domains(PostgresCatalog catalog, List<String> schemas, LoadOptions options, PostgresExtensionObjects leftOut, Collection<ObjectName> usedTypes)
+    record Domains(List<Domain> loaded, Set<ObjectName> all)
+    {
+    }
+
+    /** @param usedTypes the types of the loaded columns */
+    static Domains domains(PostgresCatalog catalog, List<String> schemas, LoadOptions options, PostgresExtensionObjects leftOut, Collection<ObjectName> usedTypes)
         throws SQLException
     {
         Map<ObjectName, DomainRow> all = new LinkedHashMap<>();
@@ -200,11 +209,12 @@ final class PostgresTypeLoader
         }
 
         Map<ObjectName, DomainRow> loaded = new LinkedHashMap<>();
-        Deque<ObjectName> found = new ArrayDeque<>(usedTypes);
+        boolean withDependencies = options.dependencies() == DependencyLoadMode.LOAD;
+        Deque<ObjectName> found = new ArrayDeque<>(withDependencies ? usedTypes : List.of());
         all.values().stream().filter(domain -> !domain.domain().dependency()).map(domain -> domain.domain().name()).forEach(found::add);
         while (!found.isEmpty()) {
             DomainRow domain = all.get(found.remove());
-            if (domain != null && loaded.putIfAbsent(domain.domain().name(), domain) == null) {
+            if (domain != null && (withDependencies || !domain.domain().dependency()) && loaded.putIfAbsent(domain.domain().name(), domain) == null) {
                 found.add(domain.domain().baseType().name());
             }
         }
@@ -215,18 +225,19 @@ final class PostgresTypeLoader
         for (DomainRow row : loaded.values()) {
             Domain domain = row.domain();
             ObjectName base = domain.baseType().name();
-            List<Reference> dependsOn = loaded.containsKey(base) ? List.of(new Reference(ObjectKind.DOMAIN, base, Reference.Reason.BASE_TYPE)) : List.of();
+            List<Reference> dependsOn = all.containsKey(base) ? List.of(new Reference(ObjectKind.DOMAIN, base, Reference.Reason.BASE_TYPE)) : List.of();
             result.add(new Domain(domain.name(), domain.baseType(), domain.collation(), domain.notNull(), checks.getOrDefault(row.oid(), List.of()), domain.defaultValue(),
                 domain.comment(), domain.dependency(), dependsOn));
         }
-        return result;
+        return new Domains(result, Set.copyOf(all.keySet()));
     }
 
     private static DomainRow domainRow(ResultSet row, List<String> schemas, LoadOptions options, PostgresExtensionObjects leftOut) throws SQLException
     {
         ObjectName name = PostgresRows.objectName(row, "object");
         long oid = row.getLong("oid");
-        boolean selected = schemas.contains(name.schema()) && options.selects(name.schema(), name.name()) && !leftOut.types().contains(oid);
+        boolean selected = options.kinds().contains(ObjectKind.DOMAIN) && schemas.contains(name.schema()) && options.selects(name.schema(), name.name())
+            && !leftOut.types().contains(oid);
         return new DomainRow(oid, new Domain(name, PostgresRows.dataType(row), row.getString("collation"), row.getBoolean("typnotnull"), List.of(), row.getString("typdefault"),
             row.getString("comment"), !selected, List.of()));
     }

@@ -232,7 +232,10 @@ class PostgresRendererTest
 
         assertThatThrownBy(() -> SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.defaults()))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessage("The view app.v depends on the domain app.amount, which the model does not hold");
+            .hasMessage("The view app.v depends on the domain app.amount, which the model does not hold. Load the model with the dependency mode load, or render it with"
+                + " the dependency mode skip");
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().dependencies(DependencyRenderMode.SKIP).build()))
+            .isEqualTo("CREATE VIEW app.v AS\nSELECT 1;\n");
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().views(CodeMode.NONE).build())).isEmpty();
     }
 

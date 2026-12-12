@@ -14,17 +14,25 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
+import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.DefinerMode;
 import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.Routine;
+import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaLoader;
+import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.SchemaRenderer;
+import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.framefork.schema.dump.View;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -106,14 +114,15 @@ abstract class MySqlGoldenSuite
         return render(CodeMode.SIGNATURES, CodeMode.SIGNATURES);
     }
 
+    /** The schemas, with the load options of jooq-schema-snapshot: an object whose definition the user may not read is loaded with its signature. */
     static LoadOptions.Builder schemas(List<String> schemas)
     {
-        return LoadOptions.builder().schemas(schemas);
+        return LoadOptions.builder().schemas(schemas).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE);
     }
 
     static LoadOptions.Builder schemas(String... schemas)
     {
-        return LoadOptions.builder().schemas(schemas);
+        return schemas(List.of(schemas));
     }
 
     /**
@@ -143,7 +152,7 @@ abstract class MySqlGoldenSuite
             Case.of("app", "routines-none_views-full", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "routines-none_views-full_schema-app", schemas("app"), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "views-full_strip-table-options", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES).stripTableOptions(true)),
-            Case.of("app", "connection-database", LoadOptions.builder(), signatures()),
+            Case.of("app", "connection-database", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE), signatures()),
             Case.of("app", "schema-app-reporting", schemas("app_reporting"), signatures()),
             Case.of("app", "routines-none_excludes-flyway-and-app-reporting", schemas(SCHEMAS).excludes("app\\.flyway_schema_history", "app_reporting\\..*"),
                 render(CodeMode.SIGNATURES, CodeMode.NONE)),
@@ -159,7 +168,7 @@ abstract class MySqlGoldenSuite
             Case.of("extras", "routines-none_views-full", schemas("extras"), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("extras", "routines-none_views-full_schemas-app-and-extras", schemas("app", "extras"), render(CodeMode.FULL, CodeMode.NONE))));
         for (Map.Entry<String, List<String>> fixture : DEFAULTS_FIXTURES.entrySet()) {
-            cases.add(Case.of(fixture.getKey(), "schema-dump-defaults", schemas(fixture.getValue()), RenderOptions.builder()));
+            cases.add(Case.of(fixture.getKey(), "schema-dump-defaults", LoadOptions.builder().schemas(fixture.getValue()), RenderOptions.builder()));
         }
         return cases;
     }
@@ -238,6 +247,71 @@ abstract class MySqlGoldenSuite
         return Stream.concat(
             cases.stream().map(each -> DynamicTest.dynamicTest(GoldenFiles.fileName(each.fixture(), each.optionsId()), () -> golden.check(each.fixture(), each.optionsId(), dump(each)))),
             Stream.of(DynamicTest.dynamicTest("no other golden files", () -> golden.checkNoOtherFiles(fileNames))));
+    }
+
+    @Test
+    void aUserWhoMayNotSeeDefinitionsCannotLoadThemByDefault() throws Exception
+    {
+        try (Connection connection = restricted()) {
+            // What the user may not read, as a load of signatures shows it.
+            List<String> unreadable = SchemaLoader.load(connection, schemas("app").build()).objects().stream().filter(object -> !object.definitionReadable())
+                .map(object -> object instanceof View ? "the view " + object.name() + " (SHOW VIEW)"
+                    : "the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name() + " (SHOW_ROUTINE)")
+                .sorted().toList();
+
+            assertThat(unreadable).contains("the procedure app.close_orders (SHOW_ROUTINE)", "the view app.order_totals (SHOW VIEW)", "the function app.recalculate (SHOW_ROUTINE)");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app").build()))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in parentheses, leave"
+                    + " the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signature");
+        }
+    }
+
+    @Test
+    void aUserWhoMayNotSeeDefinitionsLoadsTheKindsWithoutThem() throws Exception
+    {
+        LoadOptions tables = LoadOptions.builder().schemas("app").kinds(ObjectKind.SCHEMA, ObjectKind.TABLE).build();
+        try (Connection connection = restricted(); Connection root = root()) {
+            SchemaModel model = SchemaLoader.load(connection, tables);
+
+            assertThat(model.objects()).isNotEmpty().allSatisfy(object -> assertThat(object).isInstanceOfAny(Schema.class, Table.class));
+            assertThat(SchemaRenderer.render(model, signatures().build())).isEqualTo(dump(root, tables, signatures().build()));
+        }
+    }
+
+    @Test
+    void theKindsSelectWhatTheLoaderReads() throws Exception
+    {
+        try (Connection connection = root()) {
+            SchemaModel views = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.VIEW).build());
+            SchemaModel functions = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.FUNCTION).build());
+
+            assertThat(views.objects()).isNotEmpty().allSatisfy(object -> assertThat(object).isInstanceOf(View.class));
+            assertThat(functions.objects()).filteredOn(object -> !object.dependency()).isNotEmpty().allSatisfy(object -> assertThat(object).isInstanceOf(Routine.class))
+                .allSatisfy(object -> assertThat(((Routine) object).type()).isEqualTo(Routine.Type.FUNCTION));
+            assertThat(functions.objects()).filteredOn(DatabaseObject::dependency).allSatisfy(object -> assertThat(object).isInstanceOf(Schema.class));
+            assertThat(SchemaRenderer.render(views, signatures().build())).isEqualTo(dump(connection, schemas(SCHEMAS).build(), render(CodeMode.SIGNATURES, CodeMode.NONE).build())
+                .substring(dump(connection, schemas(SCHEMAS).build(), render(CodeMode.NONE, CodeMode.NONE).build()).length() + 1));
+        }
+    }
+
+    @Test
+    void routinesWithoutTheKindOfSchemasAreWrittenAsInAFullLoad() throws Exception
+    {
+        try (Connection connection = root()) {
+            SchemaModel full = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).build());
+            SchemaModel routines = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.FUNCTION, ObjectKind.PROCEDURE).build());
+            SchemaModel fullRoutines = new SchemaModel(full.dialect(), full.schemas(), full.objects().stream().filter(object -> object instanceof Routine || object instanceof Schema).toList());
+
+            assertThat(routines.objects(Schema.class)).hasSize(2).allSatisfy(schema -> assertThat(schema.dependency()).isTrue());
+            assertThat(SchemaRenderer.render(routines, signatures().build())).isEqualTo(SchemaRenderer.render(fullRoutines, signatures().build()));
+            assertThat(SchemaRenderer.render(routines, RenderOptions.defaults())).isEqualTo(SchemaRenderer.render(fullRoutines, RenderOptions.defaults()));
+        }
+    }
+
+    private Connection restricted() throws SQLException
+    {
+        return DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER);
     }
 
     @Test

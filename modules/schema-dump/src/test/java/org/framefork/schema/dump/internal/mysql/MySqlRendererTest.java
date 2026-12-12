@@ -240,7 +240,7 @@ class MySqlRendererTest
     private static Schema schema(String name, String defaultCollation)
     {
         String quoted = MySqlQuoting.quoteIdentifier(name);
-        return new Schema(new ObjectName(name, name, quoted, quoted), null, defaultCollation);
+        return new Schema(new ObjectName(name, name, quoted, quoted), null, defaultCollation, false);
     }
 
     private static DataType type(String sql, String name, @Nullable String characterSet, @Nullable String collation)

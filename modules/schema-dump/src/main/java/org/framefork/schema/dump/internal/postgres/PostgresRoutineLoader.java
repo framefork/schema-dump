@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.Routine;
@@ -118,7 +119,9 @@ final class PostgresRoutineLoader
             .filter(found -> !(found.trigger() && leftOut.routines().contains(found.oid())))
             .sorted(Comparator.comparingInt(RoutineRow::position)).toList();
         List<RoutineRow> selected = counted.stream()
-            .filter(found -> !found.ofRangeType() && !leftOut.routines().contains(found.oid()) && options.selects(found.name().schema(), found.name().name())).toList();
+            .filter(found -> !found.ofRangeType() && !leftOut.routines().contains(found.oid()) && options.selects(found.name().schema(), found.name().name())
+                && options.kinds().contains(routineType(found.kind()) == Routine.Type.PROCEDURE ? ObjectKind.PROCEDURE : ObjectKind.FUNCTION))
+            .toList();
         Map<PostgresName, List<RoutineRow>> overloads = counted.stream().collect(Collectors.groupingBy(RoutineRow::key));
         List<RoutineRow> result = new ArrayList<>();
         for (RoutineRow found : selected) {

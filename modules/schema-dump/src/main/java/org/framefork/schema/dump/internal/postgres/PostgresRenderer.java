@@ -94,7 +94,7 @@ public final class PostgresRenderer
         List<DatabaseObject> selected = model.objects().stream()
             .filter(object -> !object.dependency() && !(object instanceof RangeType) && (withViews || !(object instanceof View)) && (withRoutines || !(object instanceof Routine)))
             .toList();
-        Dependencies dependencies = dependencies(model, selected);
+        Dependencies dependencies = dependencies(model, selected, options.dependencies() == DependencyRenderMode.SKIP);
         List<RangeType> ranges = withRoutines ? model.objects(RangeType.class) : List.of();
         if (options.dependencies() == DependencyRenderMode.FAIL) {
             failOnDependencies(dependencies, ranges);
@@ -184,9 +184,10 @@ public final class PostgresRenderer
     /**
      * The objects that the rendered ones need, along {@link DatabaseObject#dependsOn()}, and that the file does not hold as selected ones, by their keys.
      *
-     * @throws IllegalArgumentException when a reference points to no object of the model
+     * @param withoutMissing whether a reference to no object of the model is left out, as the file leaves out the dependencies anyway
+     * @throws IllegalArgumentException when a reference points to no object of the model, unless {@code withoutMissing}
      */
-    private static Dependencies dependencies(SchemaModel model, List<DatabaseObject> selected)
+    private static Dependencies dependencies(SchemaModel model, List<DatabaseObject> selected, boolean withoutMissing)
     {
         Map<Key, DatabaseObject> byKey = new HashMap<>();
         model.objects().stream().filter(object -> !(object instanceof Routine)).forEach(object -> byKey.put(new Key(object.kind(), object.name()), object));
@@ -199,9 +200,12 @@ public final class PostgresRenderer
             for (Reference reference : object.dependsOn()) {
                 Key key = new Key(reference.kind(), reference.name());
                 DatabaseObject target = byKey.get(key);
+                if (target == null && withoutMissing) {
+                    continue;
+                }
                 if (target == null) {
                     throw new IllegalArgumentException("The " + kind(object) + " " + object.name() + " depends on the " + reference.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ')
-                        + " " + reference.name() + ", which the model does not hold");
+                        + " " + reference.name() + ", which the model does not hold. Load the model with the dependency mode load, or render it with the dependency mode skip");
                 }
                 if (selectedKeys.contains(key)) {
                     continue;

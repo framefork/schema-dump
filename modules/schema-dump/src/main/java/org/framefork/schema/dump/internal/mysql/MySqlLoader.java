@@ -8,19 +8,23 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.framefork.schema.dump.View;
 import org.jspecify.annotations.Nullable;
 
@@ -33,7 +37,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>The connection needs to see the tables and views of the schemas: {@code SELECT} on them. {@code EXECUTE} on the schemas lets it see their routines;
  * the model has none, and the load does not fail, when the connection sees none. Without {@code SHOW VIEW}, the model holds a view without its
- * definition; without the global privilege {@code SHOW_ROUTINE}, it holds a routine without its definition. It uses {@code java.sql} only; the caller
+ * definition; without the global privilege {@code SHOW_ROUTINE}, it holds a routine without its definition, or fails as
+ * {@link LoadOptions#unreadableDefinitions()} says. A MySQL model has no dependencies between objects, so {@link LoadOptions#dependencies()} changes
+ * nothing. It uses {@code java.sql} only; the caller
  * brings the JDBC driver.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaLoader} is the API.
@@ -51,16 +57,42 @@ public final class MySqlLoader
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
     {
         List<String> schemas = options.schemas().isEmpty() ? defaultSchemas(connection) : options.schemas();
+        Set<ObjectKind> kinds = options.kinds();
         List<DatabaseObject> objects = new ArrayList<>();
         for (String schema : schemas) {
-            Schema loaded = schema(connection, schema);
+            // The routines take their schema's default collation, also without the kind.
+            boolean withRoutines = kinds.contains(ObjectKind.FUNCTION) || kinds.contains(ObjectKind.PROCEDURE);
+            Schema loaded = kinds.contains(ObjectKind.SCHEMA) || withRoutines ? schema(connection, schema, !kinds.contains(ObjectKind.SCHEMA)) : null;
             if (loaded != null) {
                 objects.add(loaded);
             }
-            objects.addAll(relations(connection, schema, options));
-            objects.addAll(routines(connection, schema, options));
+            if (kinds.contains(ObjectKind.TABLE) || kinds.contains(ObjectKind.VIEW)) {
+                objects.addAll(relations(connection, schema, options));
+            }
+            if (withRoutines) {
+                objects.addAll(routines(connection, schema, options));
+            }
+        }
+        if (options.unreadableDefinitions() == UnreadableDefinitionMode.FAIL) {
+            failOnUnreadableDefinitions(objects);
         }
         return new SchemaModel(Dialect.MYSQL, schemas, objects);
+    }
+
+    /** @throws SQLException when the user may not read the definition of an object, naming each with the privilege it lacks */
+    private static void failOnUnreadableDefinitions(List<DatabaseObject> objects) throws SQLException
+    {
+        List<String> unreadable = objects.stream().filter(object -> !object.definitionReadable())
+            .map(object -> switch (object) {
+                case View view -> "the view " + view.name() + " (SHOW VIEW)";
+                case Routine routine -> "the " + (routine.type() == Routine.Type.PROCEDURE ? "procedure " : "function ") + routine.name() + " (SHOW_ROUTINE)";
+                default -> "the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name();
+            })
+            .sorted().toList();
+        if (!unreadable.isEmpty()) {
+            throw new SQLException("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in"
+                + " parentheses, leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signature");
+        }
     }
 
     /** The connection's current database. */
@@ -73,7 +105,7 @@ public final class MySqlLoader
         return List.of(catalog);
     }
 
-    private static @Nullable Schema schema(Connection connection, String schema) throws SQLException
+    private static @Nullable Schema schema(Connection connection, String schema, boolean dependency) throws SQLException
     {
         try (PreparedStatement statement = connection.prepareStatement("SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?")) {
             statement.setString(1, schema);
@@ -82,7 +114,7 @@ public final class MySqlLoader
                     return null;
                 }
                 String quoted = MySqlQuoting.quoteIdentifier(schema);
-                return new Schema(new ObjectName(schema, schema, quoted, quoted), null, rs.getString(1));
+                return new Schema(new ObjectName(schema, schema, quoted, quoted), null, rs.getString(1), dependency);
             }
         }
     }
@@ -97,9 +129,10 @@ public final class MySqlLoader
             try (ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
                     String name = requireValue(rs.getString(1), "TABLE_NAME");
-                    if (options.selects(schema, name)) {
+                    boolean view = "VIEW".equals(rs.getString(2));
+                    if (options.selects(schema, name) && options.kinds().contains(view ? ObjectKind.VIEW : ObjectKind.TABLE)) {
                         String createOptions = Objects.requireNonNullElse(rs.getString(4), "");
-                        rows.add(new RelationRow(name(schema, name), "VIEW".equals(rs.getString(2)), emptyToNull(rs.getString(3)), List.of(createOptions.split(" ")).contains("partitioned")));
+                        rows.add(new RelationRow(name(schema, name), view, emptyToNull(rs.getString(3)), List.of(createOptions.split(" ")).contains("partitioned")));
                     }
                 }
             }
@@ -208,10 +241,10 @@ public final class MySqlLoader
             try (ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
                     String name = requireValue(rs.getString(1), "ROUTINE_NAME");
-                    if (!options.selects(schema, name)) {
+                    boolean function = "FUNCTION".equals(rs.getString(2));
+                    if (!options.selects(schema, name) || !options.kinds().contains(function ? ObjectKind.FUNCTION : ObjectKind.PROCEDURE)) {
                         continue;
                     }
-                    boolean function = "FUNCTION".equals(rs.getString(2));
                     DataType returnType = function ? dataType(requireValue(rs.getString(3), "DTD_IDENTIFIER"), requireValue(rs.getString(4), "DATA_TYPE"), rs.getString(5), rs.getString(6))
                         : null;
                     rows.add(new RoutineRow(name(schema, name), function ? Routine.Type.FUNCTION : Routine.Type.PROCEDURE, returnType, emptyToNull(rs.getString(7)),
