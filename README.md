@@ -1,0 +1,206 @@
+# schema-dump
+
+schema-dump reads the schema of a live MySQL or PostgreSQL database through JDBC and writes it as one SQL file. The same schema and the same options give the same bytes, so you can commit the file and
+review a schema change as a diff.
+
+The library works in two parts:
+
+- the loader reads the catalog into a model that holds what the database says, untouched;
+- the renderer writes the model as SQL and makes every choice about the file.
+
+It is for build tools and tests that need the schema as a file: a committed snapshot to review, the input of a code generator, or a script to compare with. It needs only `java.sql`. You bring the
+connection and its JDBC driver.
+
+## Coordinates
+
+schema-dump is not released yet. The coordinates below work only with a build from source, see [Building from source](#building-from-source).
+
+Gradle:
+
+```kotlin
+dependencies {
+    implementation("org.framefork:schema-dump:0.1.0-SNAPSHOT")
+}
+```
+
+Maven:
+
+```xml
+<dependency>
+    <groupId>org.framefork</groupId>
+    <artifactId>schema-dump</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+It needs Java 21 or newer. The JPMS module is `org.framefork.schema.dump`. It exports the API package `org.framefork.schema.dump` and the file format package `org.framefork.schema.dump.format`. Every
+other package is internal.
+
+## Usage
+
+Load the model, then render it:
+
+```java
+try (Connection connection = DriverManager.getConnection(url, user, password)) {
+    SchemaModel model = SchemaLoader.load(connection, LoadOptions.builder()
+        .schemas("app")
+        .excludes("app\\.flyway_schema_history")
+        .build());
+    SchemaRenderer.render(model, RenderOptions.defaults(), Path.of("src/main/sql/schema.sql"));
+}
+```
+
+The loader picks the dialect from `DatabaseMetaData.getDatabaseProductName()`. `SchemaRenderer.render(model, options, path)` writes a `.<name>.partial` file next to the target and then moves it over
+the target, so a failed render never leaves half a file. `SchemaRenderer.render(model, options)` returns the content as a string.
+
+Errors:
+
+- The loader throws `SQLException` when the database refuses a query, or when the user may not read a definition that the options ask for.
+- The renderer throws `IllegalArgumentException` when the options and the model do not make a file. An example is a view whose select the model does not hold, with the view mode `FULL`. The message
+  names the object and what to change.
+
+### Load options
+
+The load options decide which objects the loader reads. They never decide how the file looks.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `schemas` | the connection's current database (MySQL) or schema (PostgreSQL) | The schemas to read. |
+| `includes` | every object | Regular expressions matched against the whole `schema.object`. A routine matches by its name without arguments, so a pattern takes every overload of it or none. |
+| `excludes` | none | Regular expressions matched after the includes. |
+| `kinds` | every kind | The object kinds to select, such as `TABLE` or `VIEW`. The loader skips the catalog queries of the kinds it leaves out. |
+| `unreadableDefinitions` | `FAIL` | `FAIL` stops the load and names every object whose definition the user may not read, with the missing privilege. `SIGNATURE` keeps such an object with its signature only. |
+| `dependencies` | `LOAD` | `LOAD` also reads the objects that the selected ones need, and marks them as dependencies. `IGNORE` leaves them out. |
+| `extensionObjects` | `false` | PostgreSQL only: whether to read the objects that extensions own. |
+
+A dependency is an object that a selected object needs, while the options do not select it. On PostgreSQL these are the tables, views and composite types whose rows a selected function returns, and
+the domains of the loaded columns and domains. A MySQL model has no dependencies between objects. With `FUNCTION` or `PROCEDURE` but without `SCHEMA` in the kinds, the MySQL loader still reads the
+schemas as dependencies, because the routines take their default collation from them.
+
+### Render options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `views` | `FULL` | `NONE` leaves views and materialized views out, `SIGNATURES` writes each with a placeholder select, `FULL` writes the select the database prints. |
+| `routines` | `FULL` | The same for functions, procedures and aggregates. A placeholder body fails when the routine is called. |
+| `annotations` | off | Whether to write the annotation comments, see [The file](#the-file). |
+| `columnAnnotations` | none | Which views get an `@column` line per column, with its type: all, none, or a predicate over the views. |
+| `dependencies` | `RENDER` | `RENDER` writes the dependency objects with only what the objects that need them use. `SKIP` leaves them out. `FAIL` stops and names each with the objects that need it. |
+| `stripAutoIncrement` | on | MySQL: leaves the `AUTO_INCREMENT=` counter out of every `CREATE TABLE`. |
+| `stripTableOptions` | off | MySQL: leaves `ENGINE=`, `DEFAULT CHARSET=`, `COLLATE=` and `ROW_FORMAT=` out. A `DEFAULT CHARSET=` that decides the length of text columns stays. |
+| `definer` | `KEEP` | MySQL: `STRIP` leaves the `DEFINER=` out of every `CREATE VIEW`. Routines never name their definer. |
+| `procedurePlaceholderMessage` | `body not dumped` | MySQL: the message that a procedure placeholder signals. |
+
+On MySQL, the view mode `SIGNATURES` needs the column annotations above every view, because the placeholder select states no types. The renderer checks each view, so it fails only when the model holds
+at least one view that the `columnAnnotations` option leaves out.
+
+The defaults give a file of the code as the database prints it. A tool that reads the file back can choose other options. For example, jooq-schema-snapshot generates jOOQ classes from such a file. Its
+snapshots have the form that these options give:
+
+```java
+RenderOptions.builder()
+    .views(CodeMode.SIGNATURES)
+    .routines(CodeMode.SIGNATURES)
+    .annotations(true)
+    .columnAnnotations(true)
+    .definer(DefinerMode.STRIP)
+    .procedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure")
+    .build();
+```
+
+The matching load option is `unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE)`, so a user without the privileges to read the code still gets the signatures.
+
+### Serial sequences
+
+On PostgreSQL, a `serial` column owns a sequence named `<table>_<column>_seq`. The file holds such a sequence only when it also holds, as selected objects, every table and view that has a column with
+it. So the excludes or the kinds that leave out such a table also leave out its sequence, even with `SEQUENCE` in the kinds.
+
+## The model
+
+`SchemaModel` holds the dialect, the schemas and the objects: one record type per kind, such as `Table`, `View`, `Routine` or `Domain`. Each object holds the definition as the database prints it, such
+as MySQL's `SHOW CREATE` text, and the facts the loader extracted from it. Each object also says whether it is a dependency and whether the user could read its full definition. The model's object
+order is not specified; only the renderer sorts.
+
+The model types are records. Any 0.x minor version may add, rename or remove a component, or add a type. If your code reads or builds a model, pin an exact version of schema-dump.
+
+## Servers and privileges
+
+The tests run against MySQL 8.4 and 9.7, and against PostgreSQL 17 and 18.
+
+MySQL needs these privileges:
+
+- `SELECT` on the tables and views of the schemas, to see them.
+- `EXECUTE` on the schemas, to see their routines. Without it the model has no routines, and the load does not fail.
+- `SHOW VIEW`, to read the select of a view.
+- The global `SHOW_ROUTINE`, to read the body of a routine that the user did not create.
+
+Without `SHOW VIEW` or `SHOW_ROUTINE`, the load fails by default. With `unreadableDefinitions(SIGNATURE)`, the model holds such an object with its signature only. You can also leave out the views and
+routines with the `kinds` option.
+
+PostgreSQL needs a role that can connect. The catalog shows every definition to such a role, so `unreadableDefinitions` changes nothing there.
+
+## The file
+
+The file holds one statement per object, qualified by its schema, with a blank line between objects and a line break at the end. The objects come by kind (schemas, types, domains, sequences, tables,
+functions, procedures, views, materialized views), then by schema, then by name, in Unicode code point order. The order depends on no database collation.
+
+The annotations are comment lines above a statement. They carry what SQL cannot state, so the file stays valid SQL that any client loads. Each line is `-- @<name>`, then a space and the payload when
+the annotation has one:
+
+| Annotation | Above | What it says |
+| --- | --- | --- |
+| `@column` | a view | One line per column: its name and type in the dialect's column syntax. |
+| `@no-columns` | a view | The view has no columns; it goes with the `@column` lines. |
+| `@overload` | a PostgreSQL routine | Its number among the routines of its schema and name. |
+| `@table` | a PostgreSQL function | The first, by the text of its arguments, of several functions of a name that return sets. |
+| `@returns` | a PostgreSQL aggregate | The type it returns. |
+| `@constraint` | a PostgreSQL table | A foreign key that the database made from one of a partitioned table, which no statement creates. |
+| `@references` | a PostgreSQL table | The index of the referenced table that a foreign key uses, where several cover its columns. |
+| `@array-type` | an object that uses arrays | The element type and the name of its array type, when the name is unusual. |
+| `@not-generated` | a dependency object | The object is in the file only because a selected object needs it. |
+
+The placeholders stand for code when the view or routine mode is `SIGNATURES`:
+
+- A MySQL view selects `NULL AS <column>, … from DUAL where false`.
+- A PostgreSQL view starts with the comment `/* body not dumped */`, then selects a typed `NULL` per column `WHERE false`.
+- A MySQL function returns a subquery of two rows, which fails. A MySQL procedure signals SQLSTATE `45000` with the placeholder message.
+- A PostgreSQL function or procedure raises `body not dumped` in PL/pgSQL. A signature that PL/pgSQL refuses gets the internal function `any_in`, which fails whatever it is called with. Loading it
+  takes a superuser.
+
+With the routine mode `FULL`, a MySQL routine stands in a `DELIMITER` block. A PostgreSQL routine body that the database keeps parsed, such as `BEGIN ATOMIC … END`, stands between `/*$body$*/`
+comments, so a reader finds its end without parsing it.
+
+A reader finds the annotations and placeholders with the classes of `org.framefork.schema.dump.format`: `Annotations`, `ColumnAnnotation`, `MySqlViewPlaceholder`, `MySqlRoutinePlaceholder`,
+`PostgresViewPlaceholder`, `PostgresRoutinePlaceholder` and `PostgresBodyQuote`.
+
+### Limits
+
+The file does not always load into an empty server. It is a description of the schema, in an order that keeps diffs stable, not a script that recreates it. These are the known cases:
+
+- The order follows the kinds and the names, not the uses. On MySQL, a foreign key to a table that comes later in name order fails unless `FOREIGN_KEY_CHECKS` is off. On PostgreSQL, a partition can
+  come before its parent, and a function before the view whose rows it returns.
+- The file holds no extensions, foreign servers, triggers, events, grants or owners. It holds no objects outside the loaded schemas, apart from the dependencies.
+- A MySQL routine loads as it did only in the SQL mode it was created with, and the file does not state that mode. With the routine mode `FULL`, the renderer fails on a MySQL routine that is not
+  written in SQL, such as one in JavaScript.
+- A MySQL view's select is the one `information_schema.VIEWS` stores. It names a function of the view's own schema without the schema, so the view loads only when that schema is the current database.
+- The file leaves out `WITH CHECK OPTION` on views, and on PostgreSQL the options of views and of identity columns.
+
+## Building from source
+
+The build needs JDK 25; `.sdkmanrc` names the version. The golden tests start MySQL and PostgreSQL containers with Testcontainers, so they need Docker.
+
+```shell
+./gradlew build
+```
+
+The golden tests compare each rendered file with a committed file under `testing/*/src/test/resources/golden`, byte for byte. If you change the output on purpose, rewrite the golden files and review
+their diff:
+
+```shell
+./gradlew :testing-schema-dump-mysql:test --rerun -Dgolden.update=true
+./gradlew :testing-schema-dump-postgres:test --rerun -Dgolden.update=true
+```
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
