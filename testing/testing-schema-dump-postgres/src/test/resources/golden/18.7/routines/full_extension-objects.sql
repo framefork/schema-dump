@@ -1,0 +1,631 @@
+CREATE SCHEMA IF NOT EXISTS app;
+
+CREATE SCHEMA IF NOT EXISTS app_reporting;
+
+CREATE TYPE app._odd AS ENUM ('a');
+
+CREATE TYPE app.address AS (
+  street text,
+  zip character varying(10),
+  state app.state,
+  amount app.amount,
+  tags text[],
+  matrix integer[][],
+  required app.required,
+  texts app.texts,
+  at timestamp(3) with time zone,
+  took interval minute to second(2)
+);
+
+CREATE TYPE app."default" AS ENUM ('a');
+
+CREATE TYPE app.hostile AS ENUM ('it''s');
+
+CREATE TYPE app.language AS (
+  a integer
+);
+
+CREATE TYPE app.odd AS ENUM ('b');
+
+CREATE TYPE app.reported AS RANGE (SUBTYPE = app.required, MULTIRANGE_TYPE_NAME = app_reporting.reported_multi);
+
+CREATE TYPE app.span AS RANGE (SUBTYPE = double precision, MULTIRANGE_TYPE_NAME = app.spans);
+
+CREATE TYPE app.state AS ENUM ('new', 'paid');
+
+CREATE TYPE app.with_view AS (
+  v app.customer_view
+);
+
+CREATE TYPE app_reporting.ids AS RANGE (SUBTYPE = bigint, MULTIRANGE_TYPE_NAME = app_reporting.ids_multirange);
+
+-- @not-generated
+CREATE TYPE elsewhere.pair AS (
+  a elsewhere.number,
+  b integer[],
+  c elsewhere.code
+);
+
+CREATE DOMAIN app.amount AS integer
+  CONSTRAINT amount_check CHECK ((VALUE > 0));
+
+CREATE DOMAIN app.required AS numeric(8,3) NOT NULL;
+
+CREATE DOMAIN app.texts AS character varying(4)[];
+
+-- @not-generated
+CREATE DOMAIN elsewhere.number AS numeric(5,1) NOT NULL;
+
+CREATE SEQUENCE app.customer_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
+
+CREATE TABLE app."both" (
+  i integer,
+  j integer
+);
+
+CREATE TABLE app.customer (
+  id integer NOT NULL DEFAULT nextval('app.customer_id_seq'::regclass),
+  name character varying(50) NOT NULL DEFAULT 'x'::character varying,
+  total numeric(12,2),
+  state app.state,
+  amount app.amount,
+  address app.address,
+  tags text[],
+  matrix integer[][],
+  states app.state[],
+  at timestamp(3) with time zone,
+  required app.required,
+  texts app.texts,
+  day date,
+  bits bit(4),
+  vector int2vector,
+  twice integer GENERATED ALWAYS AS ((1 + 1)) STORED,
+  CONSTRAINT customer_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE app.has_view (
+  v app.customer_view,
+  vs app.customer_view[]
+);
+
+CREATE TABLE app.scalar_too (
+  i integer
+);
+
+CREATE TABLE app.with_range (
+  span app.span,
+  spans app.spans,
+  spans_array app.span[],
+  hidden elsewhere.hidden
+);
+
+-- @not-generated
+CREATE TABLE elsewhere.place (
+  id integer NOT NULL DEFAULT nextval('elsewhere.place_id_seq'::regclass),
+  number elsewhere.number,
+  matrix integer[][],
+  required app.required
+);
+
+CREATE FUNCTION app."Mixed Case"("A b" integer, "c,(" text) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.addresses() RETURNS SETOF app.address
+ LANGUAGE sql
+AS $function$SELECT NULL::app.address WHERE false$function$;
+
+CREATE FUNCTION app.any_text(VARIADIC "any") RETURNS text
+ LANGUAGE internal
+AS $function$text_concat_ws$function$;
+
+CREATE FUNCTION app.arrays(a integer[], b text[], c app.state[], d app.address[], e app.amount[], f app.customer[], g integer[]) RETURNS app.state[]
+ LANGUAGE sql
+AS $function$SELECT c$function$;
+
+CREATE FUNCTION app.atomic(a integer, m app.state DEFAULT 'new'::app.state, t text DEFAULT 'x)
+ RETURNS text
+ LANGUAGE y'::text) RETURNS integer
+ LANGUAGE sql
+/*$body2$*/
+BEGIN ATOMIC
+ SELECT 'a;
+CREATE TABLE x;
+-- @overload 7
+<<<<<<< HEAD
+END;
+/*$body$*/ $$ /*$body1$*/ "'::text AS text;
+ SELECT
+         CASE
+             WHEN (a > 1) THEN 2
+             ELSE 3
+         END AS "case";
+END
+/*$body2$*/;
+
+CREATE FUNCTION app.atomic_return(a integer) RETURNS integer
+ LANGUAGE sql
+ IMMUTABLE
+/*$body$*/
+RETURN (a + 1)
+/*$body$*/;
+
+-- @returns numeric
+CREATE AGGREGATE app.average(numeric) (SFUNC = pg_catalog.numeric_avg_accum, STYPE = internal, FINALFUNC = pg_catalog.numeric_avg);
+
+CREATE FUNCTION app."both"(x integer) RETURNS TABLE(a integer)
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.class("int" integer, "select" text, language text) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.crlf_body() RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1;
+SELECT '$'
+::text IS NULL; SELECT 2$function$;
+
+CREATE FUNCTION app.customer_views() RETURNS SETOF app.customer_view
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer_view$function$;
+
+CREATE FUNCTION app.customers(a app.state) RETURNS SETOF app.customer
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer$function$;
+
+CREATE FUNCTION app.customers_stored() RETURNS SETOF app.customer_stored
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer_stored$function$;
+
+CREATE FUNCTION app.defaults(a integer DEFAULT 5, b text DEFAULT 'x, y) DEFAULT'::text, c timestamp with time zone DEFAULT now(), d integer[] DEFAULT ARRAY[1, 2], e text DEFAULT 'a\b'::text) RETURNS text
+ LANGUAGE sql
+AS $function$SELECT 'x'$function$;
+
+CREATE FUNCTION app.domains() RETURNS SETOF app.amount
+ LANGUAGE sql
+AS $function$SELECT 1::app.amount$function$;
+
+CREATE FUNCTION app.double(a double precision, double double precision, "time" time without time zone) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+-- @array-type app.odd _odd_1
+CREATE FUNCTION app.enum_arrays() RETURNS SETOF app.odd[]
+ LANGUAGE sql
+AS $function$SELECT NULL::app.odd[]$function$;
+
+CREATE FUNCTION app.enum_default(a app.hostile DEFAULT 'it''s'::app.hostile, b integer DEFAULT CASE WHEN (CURRENT_USER = 'x'::name) THEN 1 ELSE 2 END, c text DEFAULT 'x
+ LANGUAGE y'::text) RETURNS text
+ LANGUAGE sql
+AS $function$SELECT 'x'$function$;
+
+CREATE FUNCTION app.enums() RETURNS SETOF app.state
+ LANGUAGE sql
+AS $function$SELECT 'new'::app.state$function$;
+
+CREATE FUNCTION app.event() RETURNS event_trigger
+ LANGUAGE plpgsql
+AS $function$BEGIN END$function$;
+
+CREATE FUNCTION app.f234567890123456789012345678901234567890123456789012345678901ab(a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.hostile_body(a app.state) RETURNS app.state
+ LANGUAGE plpgsql
+ PARALLEL SAFE SECURITY DEFINER COST 5
+ SET search_path TO 'public', 'pg_temp'
+ SET work_mem TO '4MB'
+AS $functionxx$ BEGIN
+  EXECUTE $x$ SELECT ';' -- -- "unbalanced ' $x$; /* ; */ RETURN a; -- it's
+CREATE TABLE x (a int);
+ALTER TABLE x;
+COMMENT ON TABLE x IS 'x';
+-- @overload 7
+<<<<<<< HEAD
+=======
+>>>>>>> other
+  /*$body$*/
+  $function$ $functionx$ $$
+END; $functionxx$;
+
+CREATE FUNCTION app.inout1(INOUT a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.inout2(INOUT a integer, INOUT b text) RETURNS record
+ LANGUAGE sql
+AS $function$SELECT a, b$function$;
+
+CREATE FUNCTION app.inout_customers(INOUT c app.customer) RETURNS SETOF app.customer
+ LANGUAGE sql
+AS $function$SELECT c$function$;
+
+CREATE FUNCTION app.inout_records(INOUT a integer, INOUT b text) RETURNS SETOF record
+ LANGUAGE sql
+AS $function$SELECT a, b$function$;
+
+CREATE FUNCTION app.inout_rows(INOUT a integer DEFAULT 4) RETURNS SETOF integer
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.int_arrays() RETURNS SETOF integer[]
+ LANGUAGE sql
+AS $function$SELECT '{1}'::int[]$function$;
+
+-- @overload 1
+CREATE FUNCTION app.mixed() RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$BEGIN RETURN NEW; END$function$;
+
+-- @overload 3
+CREATE FUNCTION app.mixed(a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+-- @overload 4
+CREATE FUNCTION app.mixed(b text) RETURNS SETOF text
+ LANGUAGE sql
+AS $function$SELECT b$function$;
+
+CREATE FUNCTION app.nothing() RETURNS void
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.numerics() RETURNS SETOF numeric
+ LANGUAGE sql
+AS $function$SELECT 1.0$function$;
+
+CREATE FUNCTION app."odd;fn(x)"(a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.of_composite(a app.address, INOUT b app.address) RETURNS app.address
+ LANGUAGE sql
+AS $function$SELECT b$function$;
+
+CREATE FUNCTION app.of_default(a app."default" DEFAULT 'a'::app."default", "default" app."default" DEFAULT 'a'::app."default") RETURNS app."default"
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.of_domain(a app.amount, b app.texts) RETURNS app.amount
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.of_enum(a app.state) RETURNS app.state
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.of_hidden(a elsewhere.code, b elsewhere.number, c elsewhere.place) RETURNS elsewhere.pair
+ LANGUAGE sql
+AS $function$SELECT NULL::elsewhere.pair$function$;
+
+CREATE FUNCTION app.of_range(a app.span, b app.spans) RETURNS app.span
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.of_row(a app.customer) RETURNS text
+ LANGUAGE sql
+AS $function$SELECT 'x'$function$;
+
+CREATE FUNCTION app.of_views(a app.customer_view, b app.customer_stored, c app.customer_view[], OUT d app.customer_view) RETURNS app.customer_view
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.only_trigger() RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$BEGIN RETURN NEW; END$function$;
+
+CREATE FUNCTION app.out1(a integer, OUT b text) RETURNS text
+ LANGUAGE sql
+AS $function$SELECT 'x'$function$;
+
+CREATE FUNCTION app.out2(a integer, OUT b text, OUT c app.state) RETURNS record
+ LANGUAGE sql
+AS $function$SELECT 'x', 'new'::app.state$function$;
+
+CREATE FUNCTION app.out_between(a integer, OUT b integer, c integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.out_rows(OUT a integer) RETURNS SETOF integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+-- @overload 5
+-- @returns numeric
+CREATE AGGREGATE app.over(app.required) (SFUNC = pg_catalog.numeric_add, STYPE = numeric);
+
+-- @overload 1
+CREATE FUNCTION app.over(a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+-- @overload 3
+CREATE FUNCTION app.over(a integer, b integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+-- @overload 2
+CREATE FUNCTION app.over(a text) RETURNS text
+ LANGUAGE sql
+AS $function$SELECT 'a'$function$;
+
+-- @overload 4
+CREATE FUNCTION app.over_rows(ab date) RETURNS date
+ LANGUAGE sql
+AS $function$SELECT $1$function$;
+
+-- @overload 3
+-- @table
+CREATE FUNCTION app.over_rows(a_b date, c date) RETURNS TABLE(z date)
+ LANGUAGE sql
+AS $function$SELECT $1$function$;
+
+-- @overload 2
+CREATE FUNCTION app.over_rows("A" integer) RETURNS TABLE(x integer)
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+-- @overload 1
+CREATE FUNCTION app.over_rows(b text) RETURNS TABLE(y text)
+ LANGUAGE sql
+AS $function$SELECT b$function$;
+
+CREATE FUNCTION app.pairs() RETURNS SETOF elsewhere.pair
+ LANGUAGE sql
+AS $function$SELECT NULL::elsewhere.pair$function$;
+
+CREATE FUNCTION app.place_views() RETURNS SETOF elsewhere.place_view
+ LANGUAGE sql
+AS $function$SELECT * FROM elsewhere.place_view$function$;
+
+CREATE FUNCTION app.places() RETURNS SETOF elsewhere.place
+ LANGUAGE sql
+AS $function$SELECT * FROM elsewhere.place$function$;
+
+CREATE FUNCTION app.poly(a anyelement, b anyarray) RETURNS anyelement
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+-- @returns bigint
+CREATE AGGREGATE app.ranked(VARIADIC "any") (SFUNC = pg_catalog.ordered_set_transition_multi, STYPE = internal, FINALFUNC = pg_catalog.rank_final);
+
+CREATE FUNCTION app.records(OUT a integer, OUT b text) RETURNS SETOF record
+ LANGUAGE sql
+AS $function$SELECT 1, 'x'$function$;
+
+CREATE FUNCTION app.returns_composite() RETURNS app.address
+ LANGUAGE sql
+AS $function$SELECT NULL::app.address$function$;
+
+-- @array-type app.odd _odd_1
+CREATE FUNCTION app.returns_language(a app.odd[], b app._odd[]) RETURNS app.language
+ LANGUAGE sql
+AS $function$SELECT NULL::app.language$function$;
+
+CREATE FUNCTION app.returns_row() RETURNS app.customer
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer LIMIT 1$function$;
+
+CREATE FUNCTION app.returns_timestamp() RETURNS timestamp without time zone
+ LANGUAGE sql
+AS $function$SELECT NULL::timestamp$function$;
+
+CREATE FUNCTION app.returns_view() RETURNS app.customer_view
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer_view LIMIT 1$function$;
+
+-- @returns bigint
+CREATE AGGREGATE app.row_count(*) (SFUNC = pg_catalog.int8inc, STYPE = bigint, INITCOND = '0');
+
+CREATE FUNCTION app.rows(a integer) RETURNS TABLE(x integer, y character varying, z numeric, m app.state, d app.amount, ad app.address, arr integer[], ts timestamp with time zone, i interval, l time without time zone[])
+ LANGUAGE sql
+AS $function$SELECT NULL::int, NULL::varchar, NULL::numeric, NULL::app.state, NULL::app.amount, NULL::app.address, NULL::int[], NULL::timestamptz, NULL::interval, NULL::time[] WHERE false$function$;
+
+CREATE FUNCTION app.rows_of_one_column(a integer) RETURNS TABLE(q app.required)
+ LANGUAGE sql
+AS $function$SELECT 1::app.required$function$;
+
+CREATE FUNCTION app.rows_of_views(a app.customer_view) RETURNS TABLE(v app.customer_view, s app.customer_stored, vs app.customer_view[])
+ LANGUAGE sql
+AS $function$SELECT NULL::app.customer_view, NULL::app.customer_stored, NULL::app.customer_view[]$function$;
+
+CREATE FUNCTION app.scalar(a integer, b text) RETURNS numeric
+ LANGUAGE sql
+AS $function$SELECT 1.0$function$;
+
+CREATE FUNCTION app.scalar_too() RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.scalars(n integer DEFAULT 3) RETURNS SETOF bigint
+ LANGUAGE sql
+AS $function$SELECT 1::bigint$function$;
+
+CREATE FUNCTION app.shared_name(a integer) RETURNS TABLE(a integer)
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.shared_out(a integer, OUT a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+-- @overload 3
+CREATE FUNCTION app.span(a text) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.state_step(s integer[], a app.state, b text) RETURNS integer[]
+ LANGUAGE sql
+AS $function$SELECT s$function$;
+
+-- @returns integer[]
+CREATE AGGREGATE app.states(a app.state, b text) (SFUNC = app.state_step, STYPE = integer[]);
+
+CREATE FUNCTION app.t234567890123456789012345678901234567890123456789012345678901ab(a integer) RETURNS SETOF integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.timestamps() RETURNS SETOF timestamp without time zone
+ LANGUAGE sql
+AS $function$SELECT NULL::timestamp$function$;
+
+-- @returns integer
+CREATE AGGREGATE app.total(integer) (SFUNC = pg_catalog.int4pl, STYPE = integer, INITCOND = '0');
+
+CREATE FUNCTION app.types(a timestamp without time zone, b timestamp with time zone, c interval, d numeric, e bit, g bytea, h json, i uuid, j character, k xml, l time without time zone, n date, o real, p "char", q name, r oid, s regclass, u inet, v money, w point, x int4range, y tsvector, z time with time zone[], aa int2vector, bb bit varying, cc character, dd interval) RETURNS jsonb
+ LANGUAGE sql
+AS $function$SELECT '{}'::jsonb$function$;
+
+CREATE FUNCTION app.undefined() RETURNS record
+ LANGUAGE sql
+AS $function$SELECT 1, 'x'$function$;
+
+CREATE FUNCTION app.undefined_records() RETURNS SETOF record
+ LANGUAGE sql
+AS $function$SELECT 1, 'x'$function$;
+
+CREATE FUNCTION app.unnamed(integer, text, timestamp with time zone, character varying, double precision) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.unnamed_defaults(integer, text DEFAULT 'x'::text, "char" DEFAULT 'c'::"char", app.state DEFAULT 'new'::app.state, double precision DEFAULT 1, timestamp with time zone DEFAULT now(), VARIADIC integer[] DEFAULT '{}'::integer[]) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.unnamed_out(integer, OUT text, OUT integer) RETURNS record
+ LANGUAGE sql
+AS $function$SELECT NULL::text, 1$function$;
+
+CREATE FUNCTION app.unnamed_step(numeric, numeric, double precision DEFAULT 1) RETURNS numeric
+ LANGUAGE sql
+AS $function$SELECT $1$function$;
+
+-- @returns numeric
+CREATE AGGREGATE app.unnamed_total(numeric, double precision) (SFUNC = app.unnamed_step, STYPE = numeric);
+
+CREATE FUNCTION app."variadic"(a integer, VARIADIC b text[]) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app.vectors() RETURNS SETOF int2vector
+ LANGUAGE sql
+AS $function$SELECT '1 2'::int2vector$function$;
+
+CREATE FUNCTION app.win() RETURNS bigint
+ LANGUAGE internal
+ WINDOW
+AS $function$window_row_number$function$;
+
+-- @overload 1
+CREATE FUNCTION app.with_trigger() RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$BEGIN RETURN NEW; END$function$;
+
+-- @overload 2
+CREATE FUNCTION app.with_trigger(a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE FUNCTION app_reporting.addresses() RETURNS SETOF app.address
+ LANGUAGE sql
+AS $function$SELECT NULL::app.address$function$;
+
+CREATE FUNCTION app_reporting.customers() RETURNS SETOF app.customer
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer$function$;
+
+CREATE FUNCTION app_reporting.over(a integer) RETURNS integer
+ LANGUAGE sql
+AS $function$SELECT 1$function$;
+
+CREATE PROCEDURE app.atomic_empty()
+ LANGUAGE sql
+/*$body$*/
+BEGIN ATOMIC
+END
+/*$body$*/;
+
+CREATE PROCEDURE app.atomic_procedure(a integer)
+ LANGUAGE sql
+/*$body$*/
+BEGIN ATOMIC
+ INSERT INTO app."both" (i)
+   VALUES (1);
+ DELETE FROM app."both"
+   WHERE ("both".i = 2);
+END
+/*$body$*/;
+
+-- @overload 2
+CREATE PROCEDURE app.mixed(c date)
+ LANGUAGE sql
+AS $procedure$SELECT 1$procedure$;
+
+-- @overload 4
+CREATE PROCEDURE app.over(a date)
+ LANGUAGE sql
+AS $procedure$SELECT 1$procedure$;
+
+CREATE PROCEDURE app.run()
+ LANGUAGE sql
+AS $procedure$SELECT 1$procedure$;
+
+CREATE PROCEDURE app.run_default(a integer DEFAULT 3, VARIADIC v integer[] DEFAULT '{}'::integer[])
+ LANGUAGE sql
+AS $procedure$SELECT 1$procedure$;
+
+CREATE PROCEDURE app.run_inout(a integer, INOUT b text)
+ LANGUAGE sql
+AS $procedure$SELECT 'x'$procedure$;
+
+CREATE PROCEDURE app.run_out(a integer, OUT b text, OUT c integer)
+ LANGUAGE plpgsql
+AS $procedure$BEGIN END$procedure$;
+
+-- @overload 1
+CREATE PROCEDURE app.run_over(a integer)
+ LANGUAGE sql
+AS $procedure$SELECT 1$procedure$;
+
+-- @overload 2
+CREATE PROCEDURE app.run_over(a text)
+ LANGUAGE sql
+AS $procedure$SELECT 1$procedure$;
+
+CREATE PROCEDURE app.run_unnamed(integer, INOUT text DEFAULT 'x'::text, INOUT app.amount DEFAULT 3)
+ LANGUAGE sql
+AS $procedure$SELECT NULL::text, NULL::app.amount$procedure$;
+COMMENT ON PROCEDURE app.run_unnamed(integer, text, app.amount) IS 'without names';
+
+-- @column id integer
+-- @column name character varying(50)
+-- @column matrix integer[]
+-- @column required app.required
+CREATE VIEW app.customer_view AS
+ SELECT id,
+    name,
+    matrix,
+    required
+   FROM app.customer;
+ALTER VIEW app.customer_view ALTER COLUMN id SET DEFAULT 7;
+
+-- @column id integer
+-- @column number elsewhere.number
+-- @not-generated
+CREATE VIEW elsewhere.place_view AS
+/* body not dumped */
+SELECT
+  NULL::integer AS id,
+  NULL::elsewhere.number AS number
+WHERE false;
+
+-- @column id integer
+-- @column name character varying(50)
+CREATE MATERIALIZED VIEW app.customer_stored AS
+ SELECT id,
+    name
+   FROM app.customer;

@@ -1,0 +1,2 @@
+# The golden files are dumps byte for byte: a routine body can hold a carriage return, which no line end conversion may touch.
+testing/*/src/test/resources/golden/** -text

@@ -1,0 +1,8 @@
+CREATE SCHEMA IF NOT EXISTS app;
+
+CREATE SCHEMA IF NOT EXISTS app_reporting;
+
+CREATE TABLE app.tiny_note (
+  entry integer NOT NULL,
+  CONSTRAINT tiny_note_pkey PRIMARY KEY (entry)
+);
