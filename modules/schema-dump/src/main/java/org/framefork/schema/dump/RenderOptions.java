@@ -1,7 +1,11 @@
 package org.framefork.schema.dump;
 
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -19,6 +23,9 @@ public final class RenderOptions
     /** The message that calling a MySQL procedure fails with when the file holds only its signature, unless the options name another. */
     public static final String DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE = "body not dumped";
 
+    /** The MySQL table options that {@link Builder#stripTableOptions(boolean) stripTableOptions(true)} leaves out, which servers differ in by default. */
+    public static final Set<String> SERVER_TABLE_OPTIONS = Set.of("ENGINE", "DEFAULT CHARSET", "COLLATE", "ROW_FORMAT");
+
     private final RenderOrder order;
     private final CodeMode views;
     private final CodeMode routines;
@@ -27,7 +34,7 @@ public final class RenderOptions
     private final String columnAnnotationsDescription;
     private final DependencyRenderMode dependencies;
     private final boolean stripAutoIncrement;
-    private final boolean stripTableOptions;
+    private final Set<String> stripTableOptions;
     private final DefinerMode definer;
     private final @Nullable String definerAccount;
     private final String mysqlProcedurePlaceholderMessage;
@@ -154,11 +161,13 @@ public final class RenderOptions
     }
 
     /**
-     * Whether the {@code ENGINE=}, {@code DEFAULT CHARSET=}, {@code COLLATE=} and {@code ROW_FORMAT=} options are left out of every MySQL
-     * {@code CREATE TABLE}, for servers that differ in those defaults. A {@code DEFAULT CHARSET=} that decides the length of text columns, such as
-     * {@code utf16}, stays. Off by default.
+     * The options that are left out of every MySQL {@code CREATE TABLE}, by their names as {@code SHOW CREATE TABLE} writes them in upper case, such as
+     * {@code ENGINE}, {@code DEFAULT CHARSET} or {@code STATS_SAMPLE_PAGES}. A {@code DEFAULT CHARSET=} that decides the length of text columns, such as
+     * {@code utf16}, stays. A name that no table has changes nothing, and the options that the server prints inside a version comment, such as
+     * {@code ENCRYPTION} and {@code TABLESPACE}, are never left out. None by default; {@link #SERVER_TABLE_OPTIONS} with
+     * {@link Builder#stripTableOptions(boolean) stripTableOptions(true)}.
      */
-    public boolean stripTableOptions()
+    public Set<String> stripTableOptions()
     {
         return stripTableOptions;
     }
@@ -368,7 +377,7 @@ public final class RenderOptions
     public String toString()
     {
         return "RenderOptions[order=" + order + ", views=" + views + ", routines=" + routines + ", annotations=" + annotations + ", columnAnnotations=" + columnAnnotationsDescription
-            + ", dependencies=" + dependencies + ", stripAutoIncrement=" + stripAutoIncrement + ", stripTableOptions=" + stripTableOptions + ", definer=" + definer
+            + ", dependencies=" + dependencies + ", stripAutoIncrement=" + stripAutoIncrement + ", stripTableOptions=" + new TreeSet<>(stripTableOptions) + ", definer=" + definer
             + (definerAccount == null ? "" : " " + definerAccount)
             + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + ", fullAggregates=" + fullAggregates + ", viewOptions=" + viewOptions
             + ", sequenceOptions=" + sequenceOptions + ", typedTables=" + typedTables + ", notNullConstraints=" + notNullConstraints + ", foreignServerOptions="
@@ -390,7 +399,7 @@ public final class RenderOptions
         private String columnAnnotationsDescription = "none";
         private DependencyRenderMode dependencies = DependencyRenderMode.RENDER;
         private boolean stripAutoIncrement = true;
-        private boolean stripTableOptions;
+        private Set<String> stripTableOptions = Set.of();
         private DefinerMode definer = DefinerMode.KEEP;
         private @Nullable String definerAccount;
         private String mysqlProcedurePlaceholderMessage = DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE;
@@ -469,9 +478,17 @@ public final class RenderOptions
             return this;
         }
 
+        /** {@link RenderOptions#SERVER_TABLE_OPTIONS} with {@code true}, none with {@code false}. */
         public Builder stripTableOptions(boolean stripTableOptions)
         {
-            this.stripTableOptions = stripTableOptions;
+            this.stripTableOptions = stripTableOptions ? SERVER_TABLE_OPTIONS : Set.of();
+            return this;
+        }
+
+        /** The table options to leave out, by name, see {@link RenderOptions#stripTableOptions()}; the case of a name does not count. */
+        public Builder stripTableOptions(Set<String> names)
+        {
+            this.stripTableOptions = names.stream().map(name -> Objects.requireNonNull(name, "name").toUpperCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
             return this;
         }
 

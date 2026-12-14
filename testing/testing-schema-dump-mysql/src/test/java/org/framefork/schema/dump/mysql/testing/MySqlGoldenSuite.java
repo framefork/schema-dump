@@ -18,22 +18,29 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
+import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.DefinerMode;
 import org.framefork.schema.dump.DependencyLoadMode;
 import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Event;
+import org.framefork.schema.dump.Identifier;
+import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
+import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.RenderOrder;
 import org.framefork.schema.dump.Routine;
@@ -91,6 +98,7 @@ abstract class MySqlGoldenSuite
         DEFAULTS_FIXTURES.put("definers", List.of("definers"));
         DEFAULTS_FIXTURES.put("zero-dates", List.of("zero_dates"));
         DEFAULTS_FIXTURES.put("views-on-views", List.of("views_on_views"));
+        DEFAULTS_FIXTURES.put("table-facts", List.of("table_facts"));
     }
 
     /** The account that the definer mode {@code REWRITE} writes in the golden files. */
@@ -271,6 +279,7 @@ abstract class MySqlGoldenSuite
             load(statement, "definers");
             load(statement, "zero-dates");
             load(statement, "views-on-views");
+            load(statement, "table-facts");
             for (String fixture : extraFixtures()) {
                 load(statement, fixture);
             }
@@ -470,6 +479,216 @@ abstract class MySqlGoldenSuite
                 .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("the function app.discount, which the view app.order_labels needs");
         }
+    }
+
+    /** What MySQL's {@code EXTRA} column says of a column that the model holds, each piece once. */
+    private static final Pattern EXTRA = Pattern.compile("(?i)auto_increment|DEFAULT_GENERATED|on update \\S+|STORED GENERATED|VIRTUAL GENERATED|INVISIBLE");
+
+    /**
+     * The columns, constraints and indexes of the tables of every fixture are what {@code information_schema} says, also as a user who sees only some
+     * schemas, and the facts that the fixtures were written for are there: invisible columns, the generated invisible primary key, generated columns,
+     * foreign key column lists, checks, and prefix and functional indexes.
+     */
+    @Test
+    void theTableFactsAreWhatInformationSchemaSays() throws Exception
+    {
+        List<String> schemas = DEFAULTS_FIXTURES.values().stream().flatMap(List::stream).distinct().toList();
+        String in = schemas.stream().map(schema -> "'" + schema + "'").collect(Collectors.joining(", ", "(", ")"));
+        try (Connection connection = root()) {
+            List<Table> tables = SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas).dependencies(DependencyLoadMode.IGNORE).build()).objects(Table.class);
+
+            assertThat(tables.stream().flatMap(table -> table.columns().stream().map(column -> String.join("|", table.name().toString(), column.name().name(),
+                column.type().sql(), String.valueOf(!column.notNull()), String.valueOf(column.defaultValue()), extra(column), String.valueOf(column.generationExpression()),
+                String.valueOf(column.comment()), String.valueOf(column.type().characterSet()), String.valueOf(column.type().collation())))).sorted().toList())
+                .isEqualTo(lines(connection, "SELECT CONCAT(c.TABLE_SCHEMA, '.', c.TABLE_NAME), c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE = 'YES', c.COLUMN_DEFAULT, c.EXTRA,"
+                    + " NULLIF(c.GENERATION_EXPRESSION, ''), NULLIF(c.COLUMN_COMMENT, ''), c.CHARACTER_SET_NAME, c.COLLATION_NAME FROM information_schema.COLUMNS c"
+                    + " JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'"
+                    + " WHERE c.TABLE_SCHEMA IN " + in, row -> {
+                        row.set(3, String.valueOf("1".equals(row.get(3))));
+                        Matcher pieces = EXTRA.matcher(row.get(5));
+                        List<String> found = new ArrayList<>();
+                        while (pieces.find()) {
+                            found.add(pieces.group().toLowerCase(Locale.ROOT));
+                        }
+                        row.set(5, found.stream().sorted().collect(Collectors.joining(" ")));
+                        if (found.contains("default_generated")) {
+                            row.set(4, withoutCatalogEscapes(row.get(4)));
+                        }
+                        row.set(6, withoutCatalogEscapes(row.get(6)));
+                    }));
+            assertThat(tables.stream().flatMap(table -> table.constraints().stream().map(constraint -> String.join("|", table.name().toString(), constraint.name().name(),
+                constraint.type().name(), constraint.columns().stream().map(Identifier::name).collect(Collectors.joining(",")), String.valueOf(constraint.referencedTable()),
+                constraint.referencedColumns().stream().map(Identifier::name).collect(Collectors.joining(",")),
+                constraint.type() == Table.ConstraintType.CHECK ? constraint.definition() : "-"))).sorted().toList())
+                .isEqualTo(lines(connection, "SELECT CONCAT(tc.TABLE_SCHEMA, '.', tc.TABLE_NAME), tc.CONSTRAINT_NAME, REPLACE(REPLACE(tc.CONSTRAINT_TYPE, 'PRIMARY KEY',"
+                    + " 'PRIMARY_KEY'), 'FOREIGN KEY', 'FOREIGN_KEY'), COALESCE((SELECT GROUP_CONCAT(k.COLUMN_NAME ORDER BY k.ORDINAL_POSITION) FROM"
+                    + " information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                    + " AND (k.REFERENCED_TABLE_NAME IS NULL) = (tc.CONSTRAINT_TYPE <> 'FOREIGN KEY')), ''),"
+                    + " (SELECT CONCAT(rc.UNIQUE_CONSTRAINT_SCHEMA, '.', rc.REFERENCED_TABLE_NAME) FROM information_schema.REFERENTIAL_CONSTRAINTS rc WHERE"
+                    + " rc.CONSTRAINT_SCHEMA = tc.TABLE_SCHEMA AND rc.TABLE_NAME = tc.TABLE_NAME AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                    + " AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'),"
+                    + " COALESCE((SELECT GROUP_CONCAT(k.REFERENCED_COLUMN_NAME ORDER BY k.ORDINAL_POSITION) FROM information_schema.KEY_COLUMN_USAGE k"
+                    + " WHERE k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'), ''),"
+                    + " COALESCE((SELECT CONCAT('CHECK (', cc.CHECK_CLAUSE, ')', IF(tc.ENFORCED = 'NO', ' NOT ENFORCED', '')) FROM information_schema.CHECK_CONSTRAINTS cc"
+                    + " WHERE cc.CONSTRAINT_SCHEMA = tc.TABLE_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE = 'CHECK'), '-')"
+                    + " FROM information_schema.TABLE_CONSTRAINTS tc WHERE tc.TABLE_SCHEMA IN " + in, row -> row.set(6, withoutCatalogEscapes(row.get(6)))));
+            assertThat(tables.stream().flatMap(table -> table.indexes().stream().map(index -> String.join("|", table.name().toString(), index.name().name(),
+                index.parts().stream().map(part -> (part.column() == null ? "(" + part.expression() + ")" : Objects.requireNonNull(part.column()).name()
+                    + (part.prefix() == null ? "" : "(" + part.prefix() + ")")) + (part.descending() ? " DESC" : "")).collect(Collectors.joining(",")),
+                String.valueOf(index.unique()), String.valueOf(index.method()), String.valueOf(index.visible()), String.valueOf(index.comment())))).sorted().toList())
+                .isEqualTo(lines(connection, "SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME), INDEX_NAME, GROUP_CONCAT(CONCAT(COALESCE(COLUMN_NAME, CONCAT('(', EXPRESSION, ')')),"
+                    + " IF(SUB_PART IS NULL OR INDEX_TYPE = 'SPATIAL', '', CONCAT('(', SUB_PART, ')')), IF(COLLATION = 'D', ' DESC', '')) ORDER BY SEQ_IN_INDEX), MIN(NON_UNIQUE) = 0, MIN(INDEX_TYPE),"
+                    + " MIN(IS_VISIBLE) = 'YES', NULLIF(MIN(INDEX_COMMENT), '') FROM information_schema.STATISTICS WHERE TABLE_SCHEMA IN " + in
+                    + " GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME", row -> {
+                        row.set(2, withoutCatalogEscapes(row.get(2)));
+                        row.set(3, String.valueOf("1".equals(row.get(3))));
+                        row.set(5, String.valueOf("1".equals(row.get(5))));
+                    }));
+
+            tables.forEach(MySqlGoldenSuite::assertFactsInShowCreateTable);
+
+            Map<String, Table> byName = tables.stream().collect(Collectors.toMap(table -> table.name().toString(), table -> table));
+            Table child = byName.get("table_facts.child");
+            assertThat(child.constraints()).extracting(constraint -> constraint.name().name() + " " + constraint.type() + " " + names(constraint.columns()) + " "
+                    + constraint.referencedTable() + " " + names(constraint.referencedColumns()))
+                .containsExactly("PRIMARY PRIMARY_KEY id null ", "sn_fk UNIQUE p,q null ", "child_xyz FOREIGN_KEY z,y,x table_facts.parent a,b,c",
+                    "sn_fk FOREIGN_KEY p table_facts.parent id", "child_note_quotes CHECK  null ");
+            assertThat(child.constraints().getLast().definition()).isEqualTo("CHECK ((`note` <> _utf8mb4'it\\'s a \\\\ \"test\"')) NOT ENFORCED");
+            Map<String, Column> childColumns = child.columns().stream().collect(Collectors.toMap(column -> column.name().name(), column -> column));
+            assertThat(childColumns.get("tag").defaultValue()).isEqualTo("concat(_utf8mb4'a',_utf8mb4'b\\'c',_utf8mb4'd\\\\e')");
+            assertThat(childColumns.get("note").defaultValue()).isEqualTo("it's");
+            assertThat(child.indexes()).extracting(Index::definition).contains("SPATIAL KEY `child_g` (`g`)", "FULLTEXT KEY `child_body` (`body`)",
+                "KEY `child_note_desc` (`note` DESC,`id`)", "KEY `child_hidden` (`q`)");
+            assertThat(child.indexes()).filteredOn(index -> index.name().name().equals("child_hidden")).singleElement()
+                .satisfies(index -> assertThat(index.visible()).isFalse());
+            Table notes = byName.get("app_reporting.notes");
+            assertThat(notes.columns().getFirst()).satisfies(column -> assertThat(column.name().name()).isEqualTo("my_row_id"))
+                .satisfies(column -> assertThat(column.invisible()).isTrue()).satisfies(column -> assertThat(column.autoIncrement()).isTrue());
+            assertThat(notes.constraints()).singleElement().satisfies(constraint -> assertThat(constraint.columns()).extracting(Identifier::name).containsExactly("my_row_id"));
+            Map<String, Column> events = byName.get("app.events").columns().stream().collect(Collectors.toMap(column -> column.name().name(), column -> column));
+            assertThat(events.get("seq")).satisfies(column -> assertThat(column.invisible() && column.autoIncrement()).isTrue());
+            assertThat(events.get("name_length")).satisfies(column -> assertThat(column.generation()).isEqualTo(Column.Generation.STORED))
+                .satisfies(column -> assertThat(column.invisible()).isTrue());
+            assertThat(events.get("name_lower").generation()).isEqualTo(Column.Generation.VIRTUAL);
+            assertThat(events.get("path")).satisfies(column -> assertThat(column.defaultExpression()).isTrue());
+            Table orders = byName.get("app.orders");
+            assertThat(orders.columns()).filteredOn(column -> column.name().name().equals("updated_at")).singleElement()
+                .satisfies(column -> assertThat(column.onUpdate()).isEqualTo("CURRENT_TIMESTAMP(3)"));
+            assertThat(orders.constraints()).filteredOn(constraint -> constraint.name().name().equals("orders_customer")).singleElement()
+                .satisfies(constraint -> assertThat(constraint.columns()).extracting(Identifier::name).containsExactly("customer_id"))
+                .satisfies(constraint -> assertThat(String.valueOf(constraint.referencedTable())).isEqualTo("app.customers"))
+                .satisfies(constraint -> assertThat(constraint.referencedColumns()).extracting(Identifier::name).containsExactly("id"));
+            assertThat(orders.indexes()).filteredOn(index -> index.name().name().equals("orders_note_prefix")).singleElement()
+                .satisfies(index -> assertThat(index.parts()).singleElement().satisfies(part -> assertThat(part.prefix()).isEqualTo(20)))
+                .satisfies(index -> assertThat(index.definition()).isEqualTo("KEY `orders_note_prefix` (`note`(20))"));
+            assertThat(orders.indexes()).filteredOn(index -> index.name().name().equals("orders_note_lower")).singleElement()
+                .satisfies(index -> assertThat(index.parts()).singleElement().satisfies(part -> assertThat(part.expression()).isEqualTo("lower(`note`)")));
+            assertThat(byName.get("app.order_items").constraints()).filteredOn(constraint -> constraint.type() == Table.ConstraintType.CHECK).singleElement()
+                .satisfies(constraint -> assertThat(constraint.definition()).isEqualTo("CHECK ((`quantity` > 0))"));
+            assertThat(byName.get("app.order_items").columns()).filteredOn(column -> column.name().name().equals("total")).singleElement()
+                .satisfies(column -> assertThat(column.generationExpression()).isEqualTo("(`quantity` * `unit_price`)"));
+        }
+        try (Connection connection = restricted()) {
+            List<Table> tables = SchemaLoader.load(connection, schemas("app").build()).objects(Table.class);
+            assertThat(tables).isNotEmpty().allSatisfy(table -> assertThat(table.columns()).isNotEmpty());
+        }
+    }
+
+    /** The text that {@code information_schema} keeps of an expression, with its escapes of quotes and backslashes undone. */
+    private static String withoutCatalogEscapes(String text)
+    {
+        return text.replaceAll("\\\\(.)", "$1");
+    }
+
+    private static String names(List<Identifier> identifiers)
+    {
+        return identifiers.stream().map(Identifier::name).collect(Collectors.joining(","));
+    }
+
+    /** Each fact of the table's columns, constraints and indexes is written in its {@code SHOW CREATE TABLE} statement as the model says. */
+    private static void assertFactsInShowCreateTable(Table table)
+    {
+        String create = Objects.requireNonNull(table.showCreate());
+        for (Column column : table.columns()) {
+            String line = create.lines().filter(each -> each.startsWith("  " + column.name().sql() + " ")).findFirst().orElse("");
+            assertThat(line).as(table.name() + " " + column.name()).isNotEmpty();
+            if (column.defaultExpression() && column.defaultValue() != null && !Objects.requireNonNull(column.defaultValue()).startsWith("CURRENT_TIMESTAMP")) {
+                assertThat(line).as(table.name() + " " + column.name()).contains("DEFAULT (" + column.defaultValue() + ")");
+            }
+            if (column.generationExpression() != null) {
+                assertThat(line).as(table.name() + " " + column.name()).contains("GENERATED ALWAYS AS (" + column.generationExpression() + ")");
+            }
+            // The comment is the last part of the line, and may hold any text.
+            String withoutComment = line.contains(" COMMENT '") ? line.substring(0, line.indexOf(" COMMENT '")) : line;
+            assertThat(withoutComment.contains(" INVISIBLE")).as(table.name() + " " + column.name() + " invisible").isEqualTo(column.invisible());
+            assertThat(withoutComment.contains(" AUTO_INCREMENT")).as(table.name() + " " + column.name() + " auto increment").isEqualTo(column.autoIncrement());
+            if (column.onUpdate() != null) {
+                assertThat(line).as(table.name() + " " + column.name()).contains(" ON UPDATE " + column.onUpdate());
+            }
+        }
+        for (Table.Constraint constraint : table.constraints()) {
+            String expected = switch (constraint.type()) {
+                case PRIMARY_KEY, UNIQUE -> {
+                    // The index of the key states its prefixes and expressions, which the constraint's columns leave out.
+                    Index index = table.indexes().stream().filter(each -> each.name().equals(constraint.index())).findFirst().orElseThrow();
+                    assertThat(index.parts().stream().map(Index.Part::column).filter(Objects::nonNull).toList()).as(table.name() + " " + constraint.name())
+                        .isEqualTo(constraint.columns());
+                    yield index.definition();
+                }
+                case FOREIGN_KEY -> {
+                    ObjectName referenced = Objects.requireNonNull(constraint.referencedTable());
+                    yield "CONSTRAINT " + constraint.name().sql() + " FOREIGN KEY " + constraint.columns().stream().map(Identifier::sql).collect(Collectors.joining(", ", "(", ")"))
+                        + " REFERENCES " + (referenced.schema().equals(table.name().schema()) ? referenced.quotedName() : referenced.sql()) + " "
+                        + constraint.referencedColumns().stream().map(Identifier::sql).collect(Collectors.joining(", ", "(", ")"));
+                }
+                default -> "CONSTRAINT " + constraint.name().sql() + " " + constraint.definition().replace(" NOT ENFORCED", "");
+            };
+            assertThat(create).as(table.name() + " " + constraint.name()).contains(expected);
+        }
+        for (Index index : table.indexes()) {
+            assertThat(create).as(table.name() + " " + index.name()).contains("  " + index.definition());
+        }
+    }
+
+    /** The pieces of MySQL's {@code EXTRA} that the column's facts stand for, sorted. */
+    private static String extra(Column column)
+    {
+        List<String> pieces = new ArrayList<>();
+        if (column.autoIncrement()) {
+            pieces.add("auto_increment");
+        }
+        if (column.defaultExpression()) {
+            pieces.add("default_generated");
+        }
+        if (column.onUpdate() != null) {
+            pieces.add(("on update " + column.onUpdate()).toLowerCase(Locale.ROOT));
+        }
+        if (column.generation() != Column.Generation.NONE) {
+            pieces.add(column.generation().name().toLowerCase(Locale.ROOT) + " generated");
+        }
+        if (column.invisible()) {
+            pieces.add("invisible");
+        }
+        return pieces.stream().sorted().collect(Collectors.joining(" "));
+    }
+
+    /** The rows of the query, each column as text joined with {@code |}, after the change, sorted. */
+    private static List<String> lines(Connection connection, String sql, Consumer<List<String>> change) throws SQLException
+    {
+        List<String> result = new ArrayList<>();
+        try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery(sql)) {
+            int columns = rs.getMetaData().getColumnCount();
+            while (rs.next()) {
+                List<String> row = new ArrayList<>();
+                for (int i = 1; i <= columns; i++) {
+                    row.add(String.valueOf(rs.getString(i)));
+                }
+                change.accept(row);
+                result.add(String.join("|", row));
+            }
+        }
+        result.sort(null);
+        return result;
     }
 
     /** The dependency mode fail names the table of another schema that a view of the extras fixture reads, with the edge to it. */

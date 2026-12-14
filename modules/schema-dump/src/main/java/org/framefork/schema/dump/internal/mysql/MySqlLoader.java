@@ -11,11 +11,15 @@ import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
@@ -24,6 +28,7 @@ import org.framefork.schema.dump.DependencyLoadMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.Identifier;
+import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
@@ -57,7 +62,11 @@ import org.jspecify.annotations.Nullable;
  * reference, and a trigger to its table. MySQL shows a user the tables and views of a view's select only in the schemas the user may read, so the edges of
  * a view to other schemas are missing for a user without the global {@code SELECT} privilege; the loader warns when it cannot confirm it. With
  * {@link LoadOptions#dependencies()} {@link DependencyLoadMode#LOAD}, the loader also reads what a view needs, as dependencies, with the schemas they are
- * in. It uses {@code java.sql} only; the caller brings the JDBC driver.
+ * in.
+ *
+ * <p>A table holds its columns, constraints and indexes as {@code information_schema} describes them. The loader turns on
+ * {@code show_gipk_in_create_table_and_information_schema} for its session while it loads, and sets it back after, so a generated invisible primary key
+ * is always in the model. It uses {@code java.sql} only; the caller brings the JDBC driver.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaLoader} is the API.
  */
@@ -70,6 +79,9 @@ public final class MySqlLoader
     /** MySQL's error of a missing privilege on a schema, such as {@code EVENT}. */
     private static final int DATABASE_ACCESS_DENIED = 1044;
 
+    /** MySQL's error of a system variable that the server does not have. */
+    private static final int UNKNOWN_SYSTEM_VARIABLE = 1193;
+
     private static final System.Logger LOGGER = System.getLogger(MySqlLoader.class.getName());
 
     /** The edges that a file follows to the objects it needs: a view's to what its select reads and calls. A foreign key loads without its table. */
@@ -80,6 +92,40 @@ public final class MySqlLoader
     }
 
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
+    {
+        // The generated invisible primary key of a table is in information_schema and SHOW CREATE TABLE only when the session shows it.
+        String showGipk = sessionVariable(connection, SHOW_GIPK);
+        if (showGipk == null || showGipk.equals("1")) {
+            return loadInSession(connection, options);
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("SET SESSION " + SHOW_GIPK + " = ON");
+        }
+        try {
+            return loadInSession(connection, options);
+        } finally {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET SESSION " + SHOW_GIPK + " = " + (showGipk.equals("0") ? "OFF" : "ON"));
+            }
+        }
+    }
+
+    private static final String SHOW_GIPK = "show_gipk_in_create_table_and_information_schema";
+
+    /** The value of the session variable, or null when the server has no such variable. */
+    private static @Nullable String sessionVariable(Connection connection, String name) throws SQLException
+    {
+        try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT @@SESSION." + name)) {
+            return rs.next() ? rs.getString(1) : null;
+        } catch (SQLException e) {
+            if (e.getErrorCode() != UNKNOWN_SYSTEM_VARIABLE) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    private static SchemaModel loadInSession(Connection connection, LoadOptions options) throws SQLException
     {
         List<String> schemas = options.schemas().isEmpty() ? defaultSchemas(connection) : options.schemas();
         Set<ObjectKind> kinds = options.kinds();
@@ -239,6 +285,7 @@ public final class MySqlLoader
         boolean withViews = rows.stream().anyMatch(RelationRow::view);
         Map<String, ViewRow> views = withViews ? views(connection, schema) : Map.of();
         Map<String, List<Reference>> edges = withViews ? viewEdges(connection, schema) : new HashMap<>();
+        TableFacts facts = rows.stream().allMatch(RelationRow::view) ? new TableFacts(Map.of(), Map.of(), Map.of()) : tableFacts(connection, schema);
         foreignKeys(connection, schema).forEach((table, references) -> edges.merge(table, references, (first, second) -> Stream.concat(first.stream(), second.stream()).toList()));
         List<DatabaseObject> result = new ArrayList<>();
         for (RelationRow row : rows) {
@@ -256,7 +303,9 @@ public final class MySqlLoader
                 }
                 continue;
             }
-            result.add(table(row.name(), row.comment(), row.partitioned(), showCreate, dependency, dependsOn));
+            String name = row.name().name();
+            result.add(table(row.name(), row.comment(), row.partitioned(), showCreate, dependency, dependsOn, facts.columns().getOrDefault(name, List.of()),
+                facts.constraints().getOrDefault(name, List.of()), facts.indexes().getOrDefault(name, List.of())));
         }
         return result;
     }
@@ -273,11 +322,12 @@ public final class MySqlLoader
     /** The table of its {@code SHOW CREATE TABLE} statement, with the {@code AUTO_INCREMENT} counter apart from the other options. */
     static Table table(ObjectName name, @Nullable String comment, boolean partitioned, String showCreate)
     {
-        return table(name, comment, partitioned, showCreate, false, List.of());
+        return table(name, comment, partitioned, showCreate, false, List.of(), List.of(), List.of(), List.of());
     }
 
     /** As {@link #table(ObjectName, String, boolean, String)}, maybe a dependency and with edges. */
-    private static Table table(ObjectName name, @Nullable String comment, boolean partitioned, String showCreate, boolean dependency, List<Reference> dependsOn)
+    private static Table table(ObjectName name, @Nullable String comment, boolean partitioned, String showCreate, boolean dependency, List<Reference> dependsOn,
+        List<Column> columns, List<Table.Constraint> constraints, List<Index> indexes)
     {
         List<Table.Option> options = new ArrayList<>();
         Long autoIncrement = null;
@@ -289,8 +339,202 @@ public final class MySqlLoader
                 options.add(option);
             }
         }
-        return new Table(name, partitioned ? Table.Type.PARTITIONED : Table.Type.ORDINARY, false, false, null, null, null, List.of(), List.of(), List.of(), List.of(), comment,
+        return new Table(name, partitioned ? Table.Type.PARTITIONED : Table.Type.ORDINARY, false, false, null, null, null, columns, constraints, indexes, List.of(), comment,
             dependency, dependsOn, showCreate, autoIncrement, options);
+    }
+
+    /**
+     * The columns, constraints and indexes of the tables of a schema, each by table, as {@code information_schema} describes them.
+     *
+     * @param columns the columns, in their order
+     * @param constraints the primary key, unique constraints, foreign keys and checks, in that order and then by name
+     * @param indexes the indexes, the primary key's first, then by name
+     */
+    private record TableFacts(Map<String, List<Column>> columns, Map<String, List<Table.Constraint>> constraints, Map<String, List<Index>> indexes)
+    {
+    }
+
+    /** What MySQL's {@code EXTRA} column says of a column's {@code ON UPDATE}. */
+    private static final Pattern ON_UPDATE = Pattern.compile("(?i)\\bon update (\\S+)");
+
+    /** The facts of the schema's tables, which MySQL shows only for the tables that the user may see. */
+    private static TableFacts tableFacts(Connection connection, String schema) throws SQLException
+    {
+        Map<String, List<Column>> columns = new HashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE, c.DATA_TYPE, c.IS_NULLABLE, c.COLUMN_DEFAULT, c.EXTRA, c.CHARACTER_SET_NAME, c.COLLATION_NAME,
+                c.GENERATION_EXPRESSION, c.COLUMN_COMMENT
+            FROM information_schema.COLUMNS c
+            JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'
+            WHERE c.TABLE_SCHEMA = ?
+            ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
+            """)) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    String name = requireValue(rs.getString(2), "COLUMN_NAME");
+                    String extra = Objects.requireNonNullElse(rs.getString(7), "");
+                    String lowerExtra = extra.toLowerCase(Locale.ROOT);
+                    String generationExpression = emptyToNull(rs.getString(10));
+                    generationExpression = generationExpression == null ? null : unescape(generationExpression);
+                    String defaultValue = rs.getString(6);
+                    if (defaultValue != null && lowerExtra.contains("default_generated")) {
+                        defaultValue = unescape(defaultValue);
+                    }
+                    Column.Generation generation = generationExpression == null ? Column.Generation.NONE
+                        : lowerExtra.contains("stored generated") ? Column.Generation.STORED : Column.Generation.VIRTUAL;
+                    Matcher onUpdate = ON_UPDATE.matcher(extra);
+                    DataType type = dataType(requireValue(rs.getString(3), "COLUMN_TYPE"), requireValue(rs.getString(4), "DATA_TYPE"), rs.getString(8), rs.getString(9));
+                    columns.computeIfAbsent(requireValue(rs.getString(1), "TABLE_NAME"), ignored -> new ArrayList<>()).add(new Column(
+                        new Identifier(name, MySqlQuoting.quoteIdentifier(name)), type, null, Column.Identity.NONE, generation, !"YES".equals(rs.getString(5)),
+                        generation == Column.Generation.NONE ? defaultValue : null, generationExpression, emptyToNull(rs.getString(11)), null, true, null,
+                        lowerExtra.contains("invisible"), lowerExtra.contains("auto_increment"), onUpdate.find() ? onUpdate.group(1) : null,
+                        lowerExtra.contains("default_generated")));
+                }
+            }
+        }
+
+        Map<List<String>, List<String[]>> keyColumns = new HashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = ?
+            ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
+            """)) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    // A unique key and a foreign key may share a name: only the foreign key's columns reference another.
+                    String referenced = rs.getString(4);
+                    keyColumns.computeIfAbsent(List.of(requireValue(rs.getString(1), "TABLE_NAME"), requireValue(rs.getString(2), "CONSTRAINT_NAME"), String.valueOf(referenced != null)),
+                        ignored -> new ArrayList<>()).add(new String[] {requireValue(rs.getString(3), "COLUMN_NAME"), referenced});
+                }
+            }
+        }
+        Map<String, List<Table.Constraint>> constraints = new HashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT tc.TABLE_NAME, tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, tc.ENFORCED, cc.CHECK_CLAUSE, rc.UNIQUE_CONSTRAINT_SCHEMA, rc.REFERENCED_TABLE_NAME,
+                rc.UNIQUE_CONSTRAINT_NAME, rc.UPDATE_RULE, rc.DELETE_RULE
+            FROM information_schema.TABLE_CONSTRAINTS tc
+            LEFT JOIN information_schema.CHECK_CONSTRAINTS cc ON tc.CONSTRAINT_TYPE = 'CHECK' AND cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+                AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+            LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc ON tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND rc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+                AND rc.TABLE_NAME = tc.TABLE_NAME AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+            WHERE tc.TABLE_SCHEMA = ?
+            ORDER BY tc.TABLE_NAME, FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHECK'), tc.CONSTRAINT_NAME
+            """)) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    String table = requireValue(rs.getString(1), "TABLE_NAME");
+                    String name = requireValue(rs.getString(2), "CONSTRAINT_NAME");
+                    String type = requireValue(rs.getString(3), "CONSTRAINT_TYPE");
+                    List<String[]> parts = keyColumns.getOrDefault(List.of(table, name, String.valueOf(type.equals("FOREIGN KEY"))), List.of());
+                    List<Identifier> own = parts.stream().map(part -> identifier(part[0])).toList();
+                    String ownList = own.stream().map(Identifier::sql).collect(Collectors.joining(",", "(", ")"));
+                    Identifier constraintName = identifier(name);
+                    Table.Constraint constraint = switch (type) {
+                        case "PRIMARY KEY" -> new Table.Constraint(constraintName, Table.ConstraintType.PRIMARY_KEY, "PRIMARY KEY " + ownList, null, null, constraintName, 0,
+                            false, true, true, false, List.of(), own, List.of());
+                        case "UNIQUE" -> new Table.Constraint(constraintName, Table.ConstraintType.UNIQUE, "UNIQUE " + ownList, null, null, constraintName, 0, false, true,
+                            true, false, List.of(), own, List.of());
+                        case "FOREIGN KEY" -> {
+                            ObjectName referenced = name(requireValue(rs.getString(6), "UNIQUE_CONSTRAINT_SCHEMA"), requireValue(rs.getString(7), "REFERENCED_TABLE_NAME"));
+                            List<Identifier> referencedColumns = new ArrayList<>();
+                            for (String[] part : parts) {
+                                referencedColumns.add(identifier(requireValue(part[1], "REFERENCED_COLUMN_NAME")));
+                            }
+                            // SHOW CREATE TABLE separates the columns of a foreign key with a space too, those of a key without.
+                            StringBuilder definition = new StringBuilder("FOREIGN KEY ").append(own.stream().map(Identifier::sql).collect(Collectors.joining(", ", "(", ")")))
+                                .append(" REFERENCES ").append(referenced.sql()).append(' ')
+                                .append(referencedColumns.stream().map(Identifier::sql).collect(Collectors.joining(", ", "(", ")")));
+                            for (String[] rule : new String[][] {{"DELETE", rs.getString(10)}, {"UPDATE", rs.getString(9)}}) {
+                                if (rule[1] != null && !rule[1].equals("NO ACTION")) {
+                                    definition.append(" ON ").append(rule[0]).append(' ').append(rule[1]);
+                                }
+                            }
+                            String uniqueName = rs.getString(8);
+                            yield new Table.Constraint(constraintName, Table.ConstraintType.FOREIGN_KEY, definition.toString(), referenced, referenced.sql(),
+                                uniqueName == null ? null : identifier(uniqueName), 0, false, true, true, false,
+                                List.of(new Reference(ObjectKind.TABLE, referenced, List.of(), Reference.Reason.FOREIGN_KEY)), own, referencedColumns);
+                        }
+                        default -> new Table.Constraint(constraintName, Table.ConstraintType.CHECK, "CHECK (" + unescape(Objects.requireNonNullElse(rs.getString(5), "")) + ")"
+                            + ("NO".equals(rs.getString(4)) ? " NOT ENFORCED" : ""), null, null, null, 0, false, true, true, false, List.of(), List.of(), List.of());
+                    };
+                    constraints.computeIfAbsent(table, ignored -> new ArrayList<>()).add(constraint);
+                }
+            }
+        }
+
+        Map<List<String>, IndexRow> indexRows = new LinkedHashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, SUB_PART, COLLATION, INDEX_TYPE, EXPRESSION, IS_VISIBLE, INDEX_COMMENT
+            FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = ?
+            ORDER BY TABLE_NAME, INDEX_NAME <> 'PRIMARY', INDEX_NAME, SEQ_IN_INDEX
+            """)) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    String table = requireValue(rs.getString(1), "TABLE_NAME");
+                    String name = requireValue(rs.getString(2), "INDEX_NAME");
+                    IndexRow row = indexRows.computeIfAbsent(List.of(table, name), ignored -> new IndexRow(table, name, new ArrayList<>()));
+                    String method = requireValue(rs.getString(7), "INDEX_TYPE");
+                    String expression = rs.getString(8);
+                    // MySQL reports a prefix of 32 for every part of a spatial index, which it neither has nor prints.
+                    Integer prefix = rs.getObject(5) == null || method.equals("SPATIAL") ? null : rs.getInt(5);
+                    row.parts().add(new IndexPartRow(rs.getInt(3) == 0, rs.getString(4), prefix, "D".equals(rs.getString(6)), method,
+                        expression == null ? null : unescape(expression), !"NO".equals(rs.getString(9)), emptyToNull(rs.getString(10))));
+                }
+            }
+        }
+        Map<String, List<Index>> indexes = new HashMap<>();
+        for (IndexRow row : indexRows.values()) {
+            IndexPartRow first = row.parts().getFirst();
+            List<Index.Part> parts = row.parts().stream().map(part -> new Index.Part(part.column() == null ? null : identifier(part.column()), part.expression(),
+                part.prefix(), part.descending())).toList();
+            String partList = parts.stream().map(part -> (part.column() == null ? "(" + part.expression() + ")" : Objects.requireNonNull(part.column()).sql()
+                + (part.prefix() == null ? "" : "(" + part.prefix() + ")")) + (part.descending() ? " DESC" : "")).collect(Collectors.joining(",", "(", ")"));
+            String keyword = row.name().equals("PRIMARY") ? "PRIMARY KEY " : (first.unique() ? "UNIQUE KEY " : first.method().equals("FULLTEXT") ? "FULLTEXT KEY "
+                : first.method().equals("SPATIAL") ? "SPATIAL KEY " : "KEY ") + MySqlQuoting.quoteIdentifier(row.name()) + " ";
+            indexes.computeIfAbsent(row.table(), ignored -> new ArrayList<>()).add(new Index(identifier(row.name()), keyword + partList, List.of(), null, parts, first.unique(),
+                first.method(), first.visible(), first.comment()));
+        }
+        return new TableFacts(columns, constraints, indexes);
+    }
+
+    /** The rows of {@code information_schema.STATISTICS} of one index. */
+    private record IndexRow(String table, String name, List<IndexPartRow> parts)
+    {
+    }
+
+    /** One row of {@code information_schema.STATISTICS}, which repeats the facts of its index in every part. */
+    private record IndexPartRow(boolean unique, @Nullable String column, @Nullable Integer prefix, boolean descending, String method, @Nullable String expression,
+        boolean visible, @Nullable String comment)
+    {
+    }
+
+    /**
+     * An expression as {@code SHOW CREATE TABLE} prints it, from the text {@code information_schema} keeps of a check, an expression default, a generated
+     * column or a functional index part, which escapes each quote and backslash with a backslash.
+     */
+    static String unescape(String text)
+    {
+        StringBuilder result = new StringBuilder(text.length());
+        for (int at = 0; at < text.length(); at++) {
+            char ch = text.charAt(at);
+            if (ch == '\\' && at + 1 < text.length()) {
+                at++;
+                ch = text.charAt(at);
+            }
+            result.append(ch);
+        }
+        return result.toString();
+    }
+
+    private static Identifier identifier(String name)
+    {
+        return new Identifier(name, MySqlQuoting.quoteIdentifier(name));
     }
 
     /** What {@code information_schema.VIEWS} says of a view. Its definition is empty when the connection may not see it. */

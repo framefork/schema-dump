@@ -14,15 +14,31 @@ import org.jspecify.annotations.Nullable;
  * @param notNull whether it has a {@code NOT NULL} constraint
  * @param defaultValue its default as the database prints it, or null; a generated column has none. On MySQL, the value as {@code information_schema}
  *     stores it, without quotes.
- * @param generationExpression the expression it is generated from as the database prints it, or null when it is not generated
+ * @param generationExpression the expression it is generated from as the database prints it, or null when it is not generated. On MySQL, as
+ *     {@code information_schema} keeps it, which writes the character set introducers of its strings as they were when the column was created, where
+ *     {@code SHOW CREATE TABLE} writes the table's
  * @param comment its comment, or null
  * @param identitySequence the sequence of a PostgreSQL identity column, with its options; null for any other column and on MySQL
  * @param local whether a PostgreSQL table defines the column itself, and not only inherits it from a parent; true for any other column
  * @param notNullConstraint the {@code NOT NULL} constraint of a PostgreSQL 18 table's column, which has a name; null without one, and before PostgreSQL 18
+ * @param invisible whether a MySQL column is {@code INVISIBLE}, so {@code SELECT *} leaves it out, as the generated invisible primary key {@code my_row_id} is
+ * @param autoIncrement whether a MySQL column is {@code AUTO_INCREMENT}
+ * @param onUpdate the expression that a MySQL column takes on every update, {@code ON UPDATE}, such as {@code CURRENT_TIMESTAMP(3)}, or null
+ * @param defaultExpression whether a MySQL column's {@link #defaultValue()} is an expression, such as {@code CURRENT_TIMESTAMP(6)} or {@code uuid()}, and
+ *     not a literal value; false on PostgreSQL, whose default is always the expression as the database prints it
  */
 public record Column(Identifier name, DataType type, @Nullable String collation, Identity identity, Generation generation, boolean notNull, @Nullable String defaultValue,
-    @Nullable String generationExpression, @Nullable String comment, @Nullable IdentitySequence identitySequence, boolean local, @Nullable NotNullConstraint notNullConstraint)
+    @Nullable String generationExpression, @Nullable String comment, @Nullable IdentitySequence identitySequence, boolean local, @Nullable NotNullConstraint notNullConstraint,
+    boolean invisible, boolean autoIncrement, @Nullable String onUpdate, boolean defaultExpression)
 {
+
+    /** A column without the facts that only MySQL has. */
+    public Column(Identifier name, DataType type, @Nullable String collation, Identity identity, Generation generation, boolean notNull, @Nullable String defaultValue,
+        @Nullable String generationExpression, @Nullable String comment, @Nullable IdentitySequence identitySequence, boolean local, @Nullable NotNullConstraint notNullConstraint)
+    {
+        this(name, type, collation, identity, generation, notNull, defaultValue, generationExpression, comment, identitySequence, local, notNullConstraint, false, false, null,
+            false);
+    }
 
     /** A column that is not an identity column with its sequence, that its table defines itself, without a named {@code NOT NULL} constraint. */
     public Column(Identifier name, DataType type, @Nullable String collation, Identity identity, Generation generation, boolean notNull, @Nullable String defaultValue,

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
+import java.util.Set;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
@@ -134,6 +135,8 @@ class MySqlRendererTest
         assertThat(MySqlTableOptions.of(merge)).containsExactly(new Table.Option("ENGINE", "MRG_MyISAM"), new Table.Option("DEFAULT CHARSET", "utf8mb4"),
             new Table.Option("INSERT_METHOD", "LAST"), new Table.Option("UNION", "(`a`,`b c`)"));
         assertThat(MySqlRenderer.stripTableOptions(merge)).isEqualTo("CREATE TABLE `t` (\n  `id` int NOT NULL\n) INSERT_METHOD=LAST UNION=(`a`,`b c`)");
+        assertThat(MySqlRenderer.stripTableOptions("CREATE TABLE `t` (\n  `id` int NOT NULL\n) ENGINE=InnoDB STATS_SAMPLE_PAGES=8 COMMENT='x'", Set.of("STATS_SAMPLE_PAGES")))
+            .isEqualTo("CREATE TABLE `t` (\n  `id` int NOT NULL\n) ENGINE=InnoDB COMMENT='x'");
 
         String directories = "CREATE TABLE `t` (\n  `id` int NOT NULL\n) ENGINE=InnoDB DATA DIRECTORY='/data/x' INDEX DIRECTORY='/index/x' /*!80016 ENCRYPTION='N' */";
         assertThat(MySqlTableOptions.of(directories)).containsExactly(new Table.Option("ENGINE", "InnoDB"), new Table.Option("DATA DIRECTORY", "'/data/x'"),

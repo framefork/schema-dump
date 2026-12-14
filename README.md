@@ -96,7 +96,7 @@ the MySQL loader still reads the schemas as dependencies, because the routines t
 | `columnAnnotations` | none | Which views get an `@column` line per column, with its type: all, none, or a predicate over the views. |
 | `dependencies` | `RENDER` | `RENDER` writes the dependency objects with only what the objects that need them use. `SKIP` leaves them out. `FAIL` stops and names each with the objects that need it. |
 | `stripAutoIncrement` | on | MySQL: leaves the `AUTO_INCREMENT=` counter out of every `CREATE TABLE`. |
-| `stripTableOptions` | off | MySQL: leaves `ENGINE=`, `DEFAULT CHARSET=`, `COLLATE=` and `ROW_FORMAT=` out. A `DEFAULT CHARSET=` that decides the length of text columns stays. |
+| `stripTableOptions` | none | MySQL: the table options to leave out, by name, such as `STATS_SAMPLE_PAGES`; `true` leaves `ENGINE`, `DEFAULT CHARSET`, `COLLATE` and `ROW_FORMAT` out. |
 | `definer` | `KEEP` | MySQL: the `DEFINER=` of every view, routine, trigger and event. `KEEP` writes the database's, `STRIP` leaves it out, and `definer(REWRITE, "user@host")` writes that account. |
 | `storedSqlModes` | on | MySQL: every routine, trigger and event is created in the SQL mode it was created with, and an event also in its time zone. See below. |
 | `mysqlProcedurePlaceholderMessage` | `body not dumped` | MySQL: the message that a procedure placeholder signals. |
@@ -178,6 +178,10 @@ it. So the excludes or the kinds that leave out such a table also leave out its 
 `SchemaModel` holds the dialect, the schemas and the objects: one record type per kind, such as `Table`, `View`, `Routine` or `Domain`. Each object holds the definition as the database prints it, such
 as MySQL's `SHOW CREATE` text, and the facts the loader extracted from it. Each object also says whether it is a dependency and whether the user could read its full definition. The model's object
 order is not specified; only the renderer sorts.
+
+A MySQL table holds its `SHOW CREATE TABLE` text, which the renderer writes, and its columns, constraints and indexes from `information_schema`: per column whether it is invisible or
+auto-increment, its default and whether that is an expression, its `ON UPDATE` and its generation; per constraint its columns, and for a foreign key the referenced table and columns;
+per index its columns, prefixes, expressions and order, whether it is unique, its type, visibility and comment.
 
 The model types are records. Any 0.x minor version may add, rename or remove a component, or add a type. If your code reads or builds a model, pin an exact version of schema-dump.
 

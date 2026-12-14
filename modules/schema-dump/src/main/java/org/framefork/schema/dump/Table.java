@@ -19,7 +19,8 @@ import org.jspecify.annotations.Nullable;
  * @param server the foreign server of a foreign table, or null
  * @param columns its columns, in their order
  * @param constraints its primary key, unique, exclusion and foreign key constraints and checks, in that order and then by name
- * @param indexes the indexes that no constraint owns, by name
+ * @param indexes the indexes that no constraint owns, by name; on MySQL every index, also the ones of the primary key and the unique constraints, which
+ *     {@link Constraint#index()} names, the primary key's first, then by name
  * @param parents the tables it inherits from or is a partition of, in their order
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
@@ -104,25 +105,42 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
      * @param name the constraint's name
      * @param type what kind of constraint it is
      * @param definition the constraint as the database prints it, such as {@code PRIMARY KEY (id)}. A foreign key names the table it references
-     *     without its schema when that is on the connection's {@code search_path}.
+     *     without its schema when that is on the connection's {@code search_path}. On MySQL, the constraint as the loader writes it from
+     *     {@code information_schema}, such as {@code FOREIGN KEY (`order_id`) REFERENCES `app`.`orders` (`id`) ON DELETE CASCADE}, or
+     *     {@code CHECK ((`quantity` > 0)) NOT ENFORCED}, with the referenced table's schema.
      * @param referencedTable the table a foreign key references, or null for another constraint
      * @param referencedTableInDefinition the referenced table as {@link #definition()} names it, or null for another constraint
      * @param index the index the constraint uses: its own one, or for a foreign key the unique index of the referenced table; null when there is none
-     * @param matchingUniqueIndexes for a foreign key, how many unique indexes of the referenced table cover exactly its referenced columns
+     * @param matchingUniqueIndexes for a PostgreSQL foreign key, how many unique indexes of the referenced table cover exactly its referenced columns; 0 on
+     *     MySQL
      * @param implicit whether the database made the constraint out of one of a partitioned table, and no statement creates it
      * @param local whether the table defines the constraint itself, and not only inherits it from a parent
      * @param validated whether the database checked it against the rows; false for one added {@code NOT VALID}
      * @param fromParentTable whether the database made it when the table became a partition, out of a constraint of the partitioned table
      * @param dependsOn the objects that the constraint uses, such as the functions of a check or the table a foreign key references, as
      *     {@link DatabaseObject#dependsOn()} records them; its table's {@code dependsOn} holds them too
+     * @param columns the columns of a MySQL primary key, unique constraint or foreign key, in their order; empty for a check and on PostgreSQL
+     * @param referencedColumns the columns of the referenced table that a MySQL foreign key's {@link #columns()} reference, in the same order; empty for
+     *     another constraint and on PostgreSQL
      */
     public record Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-        @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable, List<Reference> dependsOn)
+        @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable, List<Reference> dependsOn,
+        List<Identifier> columns, List<Identifier> referencedColumns)
     {
 
         public Constraint
         {
             dependsOn = List.copyOf(dependsOn);
+            columns = List.copyOf(columns);
+            referencedColumns = List.copyOf(referencedColumns);
+        }
+
+        /** A constraint without its column lists, as on PostgreSQL. */
+        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
+            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable, List<Reference> dependsOn)
+        {
+            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, local, validated, fromParentTable, dependsOn,
+                List.of(), List.of());
         }
 
         /** A constraint that uses no object besides its table. */

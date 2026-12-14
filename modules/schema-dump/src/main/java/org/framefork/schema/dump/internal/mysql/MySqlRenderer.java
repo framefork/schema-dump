@@ -52,8 +52,8 @@ import org.jspecify.annotations.Nullable;
  * <p>{@link RenderOptions#stripAutoIncrement()} leaves the {@code AUTO_INCREMENT=n} option out of every {@code CREATE TABLE}, and
  * {@link RenderOptions#definer()} decides the {@code DEFINER=…} of every view, routine, trigger and event. A view's
  * select is the one {@code information_schema.VIEWS} stores, which qualifies every table with its schema, where {@code SHOW CREATE VIEW} leaves out the
- * view's own schema. {@link RenderOptions#stripTableOptions()} leaves {@code ENGINE=}, {@code DEFAULT CHARSET=}, {@code COLLATE=} and {@code ROW_FORMAT=}
- * out of every {@code CREATE TABLE}; a {@code DEFAULT CHARSET=} that decides the length of text columns, such as {@code utf16}, stays.
+ * view's own schema. {@link RenderOptions#stripTableOptions()} leaves the options it names, such as {@code ENGINE=} or {@code STATS_SAMPLE_PAGES=}, out of
+ * every {@code CREATE TABLE}; a {@code DEFAULT CHARSET=} that decides the length of text columns, such as {@code utf16}, stays.
  *
  * <p>With the view mode {@link CodeMode#SIGNATURES}, a {@link MySqlViewPlaceholder} stands for a view's select, and only the {@link ColumnAnnotation} lines
  * above it state its column types, so every view needs them. With {@link CodeMode#FULL}, the views that {@link RenderOptions#columnAnnotations()} accepts
@@ -83,7 +83,6 @@ public final class MySqlRenderer
 
     /** What {@code SHOW CREATE EVENT} prints in front of the event's name. */
     private static final Pattern EVENT = Pattern.compile("CREATE(?: DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`)? EVENT ");
-    private static final Set<String> STRIPPED_TABLE_OPTIONS = Set.of("ENGINE", "DEFAULT CHARSET", "COLLATE", "ROW_FORMAT");
 
     private MySqlRenderer()
     {
@@ -334,7 +333,8 @@ public final class MySqlRenderer
             throw new SchemaRenderException("The MySQL table " + table.name() + " has no SHOW CREATE TABLE statement in the model, which the renderer writes");
         }
         String statement = qualify(options.stripAutoIncrement() ? withoutAutoIncrement(showCreate) : showCreate, table.name(), false);
-        return RenderedObject.table(table.name().schema(), table.name().name(), options.stripTableOptions() ? stripTableOptions(statement) : statement);
+        return RenderedObject.table(table.name().schema(), table.name().name(), options.stripTableOptions().isEmpty() ? statement
+            : stripTableOptions(statement, options.stripTableOptions()));
     }
 
     /** A view with its select. */
@@ -456,10 +456,19 @@ public final class MySqlRenderer
         return showCreateView.substring(0, MySqlViewHead.of(showCreateView).selectStart()) + definition;
     }
 
-    /** The {@code CREATE TABLE} without {@code ENGINE=}, {@code DEFAULT CHARSET=}, {@code COLLATE=} and {@code ROW_FORMAT=} on its closing line. */
+    /** The {@code CREATE TABLE} without {@link RenderOptions#SERVER_TABLE_OPTIONS} on its closing line. */
     static String stripTableOptions(String createTable)
     {
-        return MySqlTableOptions.without(createTable, option -> STRIPPED_TABLE_OPTIONS.contains(option.name())
+        return stripTableOptions(createTable, RenderOptions.SERVER_TABLE_OPTIONS);
+    }
+
+    /**
+     * The {@code CREATE TABLE} without the options of the names on its closing line, but a {@code DEFAULT CHARSET=} that decides the length of text
+     * columns.
+     */
+    static String stripTableOptions(String createTable, Set<String> names)
+    {
+        return MySqlTableOptions.without(createTable, option -> names.contains(option.name().toUpperCase(Locale.ROOT))
             && !(option.name().equals("DEFAULT CHARSET") && MySqlTextTypes.affectsLength(option.value())));
     }
 
