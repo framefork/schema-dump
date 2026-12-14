@@ -3,10 +3,11 @@ CREATE SCHEMA IF NOT EXISTS app_reporting;
 CREATE SCHEMA IF NOT EXISTS public;
 COMMENT ON SCHEMA public IS 'standard public schema';
 
-CREATE TYPE public.place AS (
-  state public.state,
-  coded public.coded
-);
+CREATE SEQUENCE public."Order_Id_seq" AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
+
+CREATE SEQUENCE public.counter AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
+
+CREATE SEQUENCE public.customer_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
 
 CREATE TYPE public.state AS ENUM ('new', 'paid');
 
@@ -14,11 +15,10 @@ CREATE DOMAIN public.coded AS integer
   CONSTRAINT coded_check CHECK ((next_code(VALUE) > 0))
   DEFAULT next_code(2);
 
-CREATE SEQUENCE public."Order_Id_seq" AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
-
-CREATE SEQUENCE public.counter AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
-
-CREATE SEQUENCE public.customer_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
+CREATE TYPE public.place AS (
+  state public.state,
+  coded public.coded
+);
 
 CREATE TABLE app_reporting.customer (
   id integer NOT NULL,

@@ -26,6 +26,7 @@ import org.framefork.schema.dump.DefinerMode;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.RenderOrder;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaLoader;
@@ -105,7 +106,8 @@ abstract class MySqlGoldenSuite
      */
     static RenderOptions.Builder render(CodeMode views, CodeMode routines)
     {
-        return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
+        return RenderOptions.builder().order(RenderOrder.CANONICAL).views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true)
+            .definer(DefinerMode.STRIP)
             .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }
 

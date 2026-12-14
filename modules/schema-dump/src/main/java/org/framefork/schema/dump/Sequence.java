@@ -17,14 +17,16 @@ import org.jspecify.annotations.Nullable;
  *     whose default takes this sequence's next value, by the name the database gives the sequence of a serial column, {@code <table>_<column>_seq}
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
+ * @param dependsOn see {@link DatabaseObject#dependsOn()}
  */
 public record Sequence(ObjectName name, DataType dataType, long start, long increment, long minValue, long maxValue, boolean cycle, List<ObjectName> serialColumnTables,
-    @Nullable String comment, boolean dependency) implements DatabaseObject
+    @Nullable String comment, boolean dependency, List<Reference> dependsOn) implements DatabaseObject
 {
 
     public Sequence
     {
         serialColumnTables = List.copyOf(serialColumnTables);
+        dependsOn = List.copyOf(dependsOn);
     }
 
     @Override

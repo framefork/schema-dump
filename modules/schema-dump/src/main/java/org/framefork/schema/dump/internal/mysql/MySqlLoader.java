@@ -114,7 +114,7 @@ public final class MySqlLoader
                     return null;
                 }
                 String quoted = MySqlQuoting.quoteIdentifier(schema);
-                return new Schema(new ObjectName(schema, schema, quoted, quoted), null, rs.getString(1), dependency);
+                return new Schema(new ObjectName(schema, schema, quoted, quoted), null, rs.getString(1), dependency, List.of());
             }
         }
     }

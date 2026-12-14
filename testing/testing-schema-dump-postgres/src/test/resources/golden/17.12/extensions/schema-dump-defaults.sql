@@ -2,6 +2,11 @@ CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
+CREATE TYPE app_reporting.tiny_state AS ENUM ('x');
+
+CREATE DOMAIN app.tiny_amount AS numeric(7,2) NOT NULL
+  CONSTRAINT tiny_amount_check CHECK ((VALUE > (0)::numeric));
+
 CREATE TYPE app.pair AS (
   a app.tiny_state,
   b app.tiny_amount,
@@ -14,13 +19,8 @@ CREATE TYPE app.tiny_pair AS (
   b app.tiny_amount
 );
 
-CREATE TYPE app_reporting.tiny_state AS ENUM ('x');
-
 CREATE DOMAIN app.own AS app.tiny_amount
   CONSTRAINT own_check CHECK (((VALUE)::numeric < (9)::numeric));
-
-CREATE DOMAIN app.tiny_amount AS numeric(7,2) NOT NULL
-  CONSTRAINT tiny_amount_check CHECK ((VALUE > (0)::numeric));
 
 CREATE DOMAIN app.tiny_list AS integer[];
 
@@ -95,10 +95,6 @@ CREATE FUNCTION app.row_types() RETURNS SETOF app.tiny_rowtype
  LANGUAGE sql
 AS $function$SELECT * FROM app.tiny_rowtype$function$;
 
-CREATE FUNCTION app.row_views() RETURNS SETOF app.tiny_view
- LANGUAGE sql
-AS $function$SELECT * FROM app.tiny_view$function$;
-
 CREATE FUNCTION app.similarity(a integer, b integer) RETURNS integer
  LANGUAGE sql
 AS $function$SELECT 1$function$;
@@ -150,6 +146,10 @@ SELECT
   NULL::integer AS id,
   NULL::app.tiny_amount AS amount
 WHERE false;
+
+CREATE FUNCTION app.row_views() RETURNS SETOF app.tiny_view
+ LANGUAGE sql
+AS $function$SELECT * FROM app.tiny_view$function$;
 
 CREATE MATERIALIZED VIEW app.stored_uses AS
  SELECT id,

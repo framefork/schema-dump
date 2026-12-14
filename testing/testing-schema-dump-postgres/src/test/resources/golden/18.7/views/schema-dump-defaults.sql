@@ -2,13 +2,9 @@ CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
-CREATE TYPE app._rows AS ENUM ('x');
+CREATE SEQUENCE app.defaults_id_seq AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
-CREATE TYPE app.of_rows AS (
-  one app.rows,
-  several app.rows[],
-  domain app.over_rows
-);
+CREATE TYPE app._rows AS ENUM ('x');
 
 CREATE TYPE app.state AS ENUM ('new', 'paid');
 
@@ -16,9 +12,13 @@ CREATE DOMAIN app.code AS character varying(9) NOT NULL;
 
 CREATE DOMAIN app.over_rows AS app.rows;
 
-CREATE DOMAIN elsewhere.amount AS numeric(7,3) NOT NULL;
+CREATE TYPE app.of_rows AS (
+  one app.rows,
+  several app.rows[],
+  domain app.over_rows
+);
 
-CREATE SEQUENCE app.defaults_id_seq AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
+CREATE DOMAIN elsewhere.amount AS numeric(7,3) NOT NULL;
 
 CREATE TABLE app.customer (
   id integer NOT NULL,

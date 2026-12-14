@@ -280,7 +280,7 @@ public final class PostgresLoader
             ObjectName name = PostgresRows.objectName(row, "object");
             return new SequenceRow(row.getLong("oid"), new Sequence(name, PostgresRows.dataType(row), row.getLong("seqstart"), row.getLong("seqincrement"), row.getLong("seqmin"),
                 row.getLong("seqmax"), row.getBoolean("seqcycle"), serialColumnTables.getOrDefault(new PostgresName(name.schema(), name.name()), List.of()), row.getString("comment"),
-                false));
+                false, List.of()));
         }).stream()
             .filter(row -> options.selects(row.sequence().name().schema(), row.sequence().name().name()) && !leftOut.relations().contains(row.oid()))
             .map(SequenceRow::sequence).toList();

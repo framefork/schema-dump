@@ -25,6 +25,7 @@ import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.RenderOrder;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.SchemaLoader;
 import org.framefork.schema.dump.SchemaModel;
@@ -99,7 +100,7 @@ abstract class PostgresGoldenSuite
 
         RenderOptions render()
         {
-            return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).annotations(true).build();
+            return RenderOptions.builder().order(RenderOrder.CANONICAL).views(views).routines(routines).columnAnnotations(true).annotations(true).build();
         }
     }
 
@@ -119,7 +120,8 @@ abstract class PostgresGoldenSuite
             }
         }
         cases.add(of("extensions", "full_extension-objects-false", load("extensions").extensionObjects(false), Modes.FULL));
-        cases.add(new Case("views", "header-never", load("views").build(), RenderOptions.builder().views(CodeMode.FULL).routines(CodeMode.SIGNATURES).annotations(true).build(), null));
+        cases.add(new Case("views", "header-never", load("views").build(),
+            RenderOptions.builder().order(RenderOrder.CANONICAL).views(CodeMode.FULL).routines(CodeMode.SIGNATURES).annotations(true).build(), null));
         cases.add(of("constraints", "signatures_excludes-customer", load("constraints").excludes("app\\.customer"), Modes.SIGNATURES));
         cases.add(of("sequences", "signatures_excludes-serials-shared-1-own-seq", load("sequences").excludes("app\\.(serials|shared_1|own_seq)"), Modes.SIGNATURES));
         cases.add(of("types", "signatures_excludes-state-amount-address-over-checked-day-counter", load("types").excludes("app\\.(state|amount|address|over_checked|day|counter)"),
@@ -205,7 +207,7 @@ abstract class PostgresGoldenSuite
             assertThatThrownBy(() -> SchemaRenderer.render(ignored, Modes.SIGNATURES.render()))
                 .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("which the model does not hold. Load the model with the dependency mode load, or render it with the dependency mode skip");
-            RenderOptions skip = RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true)
+            RenderOptions skip = RenderOptions.builder().order(RenderOrder.CANONICAL).views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true)
                 .dependencies(DependencyRenderMode.SKIP).build();
             assertThat(SchemaRenderer.render(ignored, skip)).isEqualTo(SchemaRenderer.render(loaded, skip));
         }

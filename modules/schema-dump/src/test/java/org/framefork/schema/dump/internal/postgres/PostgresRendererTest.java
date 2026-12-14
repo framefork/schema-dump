@@ -16,6 +16,7 @@ import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.RenderOrder;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
@@ -24,6 +25,7 @@ import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Sequence;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.View;
+import org.framefork.schema.dump.internal.LoadEdges;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
@@ -101,8 +103,6 @@ class PostgresRendererTest
             CREATE DOMAIN app.amount AS integer;
             COMMENT ON DOMAIN app.amount IS 'an amount';
 
-            CREATE FUNCTION app.totals_of() RETURNS SETOF app.totals LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
-
             -- @column total app.amount
             -- @not-generated
             CREATE VIEW app.totals AS
@@ -110,6 +110,8 @@ class PostgresRendererTest
             SELECT
               NULL::app.amount AS total
             WHERE false;
+
+            CREATE FUNCTION app.totals_of() RETURNS SETOF app.totals LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
             """);
         assertThat(SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.NONE).build()))
             .isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\n\nCREATE DOMAIN app.amount AS integer;\nCOMMENT ON DOMAIN app.amount IS 'an amount';\n");
@@ -125,7 +127,7 @@ class PostgresRendererTest
     @Test
     void theSequenceOfASerialColumnIsLeftOutWithItsTable()
     {
-        Sequence sequence = new Sequence(name("app", "t_id_seq"), INTEGER, 1, 1, 1, 2147483647, false, List.of(name("app", "t")), null, false);
+        Sequence sequence = new Sequence(name("app", "t_id_seq"), INTEGER, 1, 1, 1, 2147483647, false, List.of(name("app", "t")), null, false, List.of());
         Table table = new Table(name("app", "t"), Table.Type.ORDINARY, false, false, null, null, null,
             List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true, "nextval('t_id_seq'::regclass)", null, null)),
             List.of(), List.of(), List.of(), null, false, List.of(), null, null, List.of());
@@ -247,6 +249,64 @@ class PostgresRendererTest
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().dependencies(DependencyRenderMode.SKIP).build()))
             .isEqualTo("CREATE VIEW app.v AS\nSELECT 1;\n");
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().views(CodeMode.NONE).build())).isEmpty();
+    }
+
+    @Test
+    void theLoadOrderPutsADomainAfterItsBaseDomainWhileTheCanonicalOrderGoesByName()
+    {
+        DataType base = new DataType("app.z_base", name("app", "z_base"), false, null);
+        Domain zBase = new Domain(name("app", "z_base"), INTEGER, null, false, List.of(), null, null, false, List.of());
+        Domain aDerived = new Domain(name("app", "a_derived"), base, null, false, List.of(), null, null, false,
+            List.of(new Reference(ObjectKind.DOMAIN, zBase.name(), Reference.Reason.BASE_TYPE)));
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app"), aDerived, zBase));
+
+        assertThat(SchemaRenderer.render(model, RenderOptions.defaults()))
+            .isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\n\nCREATE DOMAIN app.z_base AS integer;\n\nCREATE DOMAIN app.a_derived AS app.z_base;\n");
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().order(RenderOrder.CANONICAL).build()))
+            .isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\n\nCREATE DOMAIN app.a_derived AS app.z_base;\n\nCREATE DOMAIN app.z_base AS integer;\n");
+    }
+
+    @Test
+    void aReferenceToARoutineNamesOneOverload()
+    {
+        Routine ofText = setReturning(TEXT, 2);
+        Routine ofInteger = setReturning(INTEGER, 1);
+        Routine caller = new Routine(name("app", "a"), Routine.Type.FUNCTION, List.of(), INTEGER, false, null, null, 3, null, null, null, null, null, null, false,
+            List.of(Reference.to(ofInteger, Reference.Reason.ROUTINE_USAGE)), null, null);
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(ofText, caller, ofInteger));
+
+        LoadEdges.Key key = LoadEdges.Key.of(Dialect.POSTGRESQL, Reference.to(ofInteger, Reference.Reason.ROUTINE_USAGE));
+        assertThat(key).isEqualTo(LoadEdges.Key.of(Dialect.POSTGRESQL, ofInteger)).isNotEqualTo(LoadEdges.Key.of(Dialect.POSTGRESQL, ofText));
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build()).lines().filter(line -> !line.isEmpty())
+            .map(line -> line.substring(0, line.indexOf(')') + 1)))
+            .containsExactly("CREATE FUNCTION app.rows(a integer)", "CREATE FUNCTION app.a()", "CREATE FUNCTION app.rows(a text)");
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).order(RenderOrder.CANONICAL).build()).lines()
+            .filter(line -> !line.isEmpty()).map(line -> line.substring(0, line.indexOf(')') + 1)))
+            .containsExactly("CREATE FUNCTION app.a()", "CREATE FUNCTION app.rows(a integer)", "CREATE FUNCTION app.rows(a text)");
+    }
+
+    /** Foreign keys and the ownership of a sequence do not order the statements of their objects, so their cycles load. */
+    @Test
+    void tablesThatReferenceEachOtherAndASequenceOwnedByItsTableRenderInTheLoadOrder()
+    {
+        Table first = table("first", List.of(), List.of(new Reference(ObjectKind.TABLE, name("app", "second"), Reference.Reason.FOREIGN_KEY)));
+        Table second = table("second", List.of(), List.of(new Reference(ObjectKind.TABLE, name("app", "first"), Reference.Reason.FOREIGN_KEY)));
+        Sequence sequence = new Sequence(name("app", "z_id_seq"), INTEGER, 1, 1, 1, 2147483647, false, List.of(name("app", "z")), null, false,
+            List.of(new Reference(ObjectKind.TABLE, name("app", "z"), Reference.Reason.OWNED_BY)));
+        Table owner = table("z", List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true, "nextval('app.z_id_seq'::regclass)",
+            null, null)), List.of(new Reference(ObjectKind.SEQUENCE, sequence.name(), Reference.Reason.VIEW_USAGE)));
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(owner, second, sequence, first));
+
+        assertThat(SchemaRenderer.render(model, RenderOptions.defaults()).lines().filter(line -> line.startsWith("CREATE")).map(line -> line.substring(0, line.indexOf(" (") < 0 ? line.length()
+            : line.indexOf(" ("))))
+            .containsExactly("CREATE SEQUENCE app.z_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;", "CREATE TABLE app.first", "CREATE TABLE app.second",
+                "CREATE TABLE app.z");
+    }
+
+    private static Table table(String name, List<Column> columns, List<Reference> dependsOn)
+    {
+        return new Table(name("app", name), Table.Type.ORDINARY, false, false, null, null, null, columns, List.of(), List.of(), List.of(), null, false, dependsOn, null, null,
+            List.of());
     }
 
     private static Routine setReturning(DataType argument, int argumentOrder)

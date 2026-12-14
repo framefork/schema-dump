@@ -13,6 +13,7 @@ class RenderOptionsTest
     {
         RenderOptions options = RenderOptions.defaults();
 
+        assertThat(options.order()).isEqualTo(RenderOrder.LOAD);
         assertThat(options.views()).isEqualTo(CodeMode.FULL);
         assertThat(options.routines()).isEqualTo(CodeMode.FULL);
         assertThat(options.annotations()).isFalse();
@@ -23,13 +24,14 @@ class RenderOptionsTest
         assertThat(options.definer()).isEqualTo(DefinerMode.KEEP);
         assertThat(options.mysqlProcedurePlaceholderMessage()).isEqualTo("body not dumped");
         assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
-        assertThat(options).hasToString("RenderOptions[views=FULL, routines=FULL, annotations=false, columnAnnotations=none, dependencies=RENDER, stripAutoIncrement=true,"
+        assertThat(options).hasToString("RenderOptions[order=LOAD, views=FULL, routines=FULL, annotations=false, columnAnnotations=none, dependencies=RENDER, stripAutoIncrement=true,"
             + " stripTableOptions=false, definer=KEEP, mysqlProcedurePlaceholderMessage=body not dumped]");
     }
 
     @Test
     void theBuilderRejectsNulls()
     {
+        assertThatThrownBy(() -> RenderOptions.builder().order(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> RenderOptions.builder().views(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> RenderOptions.builder().dependencies(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> RenderOptions.builder().definer(null)).isInstanceOf(NullPointerException.class);

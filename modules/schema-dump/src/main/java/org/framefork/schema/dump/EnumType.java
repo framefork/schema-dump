@@ -10,13 +10,15 @@ import org.jspecify.annotations.Nullable;
  * @param labels its labels, in their sort order
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
+ * @param dependsOn see {@link DatabaseObject#dependsOn()}
  */
-public record EnumType(ObjectName name, List<String> labels, @Nullable String comment, boolean dependency) implements DatabaseObject
+public record EnumType(ObjectName name, List<String> labels, @Nullable String comment, boolean dependency, List<Reference> dependsOn) implements DatabaseObject
 {
 
     public EnumType
     {
         labels = List.copyOf(labels);
+        dependsOn = List.copyOf(dependsOn);
     }
 
     @Override

@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -23,6 +24,7 @@ import org.framefork.schema.dump.CompositeType;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.DependencyRenderMode;
+import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.EnumType;
 import org.framefork.schema.dump.Index;
@@ -44,6 +46,8 @@ import org.framefork.schema.dump.format.ColumnAnnotation;
 import org.framefork.schema.dump.format.PostgresBodyQuote;
 import org.framefork.schema.dump.format.PostgresRoutinePlaceholder;
 import org.framefork.schema.dump.format.PostgresViewPlaceholder;
+import org.framefork.schema.dump.internal.LoadEdges;
+import org.framefork.schema.dump.internal.LoadEdges.ObjectStatement;
 import org.framefork.schema.dump.internal.RenderedFile;
 import org.framefork.schema.dump.internal.RenderedObject;
 import org.jspecify.annotations.Nullable;
@@ -78,6 +82,12 @@ public final class PostgresRenderer
     private static final String PLPGSQL_PARAMETER = "record";
     private static final Set<String> PLPGSQL_RESULTS = Set.of("void", "trigger", "event_trigger");
 
+    /**
+     * The edges that make the object they point to a dependency object. The other reasons only order the file: the objects they point to are in the file
+     * when it holds them anyway.
+     */
+    private static final Set<Reference.Reason> DEPENDENCY_REASONS = EnumSet.of(Reference.Reason.ROW_TYPE, Reference.Reason.COLUMN_TYPE, Reference.Reason.BASE_TYPE);
+
     private PostgresRenderer()
     {
     }
@@ -105,35 +115,38 @@ public final class PostgresRenderer
 
         Set<ObjectName> selectedRelations = selected.stream().filter(object -> object instanceof Table || object instanceof View).map(DatabaseObject::name).collect(Collectors.toSet());
         Set<Routine> tableRoutines = tableRoutines(selected.stream().filter(Routine.class::isInstance).map(Routine.class::cast).toList());
-        List<RenderedObject> objects = new ArrayList<>();
+        List<ObjectStatement> objects = new ArrayList<>();
         for (DatabaseObject object : selected) {
             switch (object) {
-                case Schema schema -> objects.add(schema(schema));
-                case EnumType type -> objects.add(enumType(type));
-                case CompositeType type -> objects.add(compositeType(type, false));
-                case Domain domain -> objects.add(domain(domain, false));
+                case Schema schema -> objects.add(new ObjectStatement(schema, schema(schema)));
+                case EnumType type -> objects.add(new ObjectStatement(type, enumType(type)));
+                case CompositeType type -> objects.add(new ObjectStatement(type, compositeType(type, false)));
+                case Domain domain -> objects.add(new ObjectStatement(domain, domain(domain, false)));
                 case Sequence sequence -> {
                     if (selectedRelations.containsAll(sequence.serialColumnTables())) {
-                        objects.add(sequence(sequence));
+                        objects.add(new ObjectStatement(sequence, sequence(sequence)));
                     }
                 }
-                case Table table -> objects.add(table(table));
-                case Routine routine -> objects.add(routine(routine, tableRoutines.contains(routine), options.routines()));
-                case View view -> objects.add(view(view, false, options));
+                case Table table -> objects.add(new ObjectStatement(table, table(table)));
+                case Routine routine -> objects.add(new ObjectStatement(routine, routine(routine, tableRoutines.contains(routine), options.routines())));
+                case View view -> objects.add(new ObjectStatement(view, view(view, false, options)));
                 case RangeType range -> throw new IllegalStateException("A range type among the selected objects: " + range.name());
             }
         }
-        ranges.stream().filter(range -> withDependencies || !range.dependency()).forEach(range -> objects.add(rangeType(range)));
+        ranges.stream().filter(range -> withDependencies || !range.dependency()).forEach(range -> objects.add(new ObjectStatement(range, rangeType(range))));
         if (withDependencies) {
-            dependencies.objects().values().forEach(object -> objects.add(switch (object) {
+            dependencies.objects().values().forEach(object -> objects.add(new ObjectStatement(object, switch (object) {
                 case Table table -> rowTable(table);
                 case View view -> view(view, true, options);
                 case CompositeType type -> compositeType(type, true);
                 case Domain domain -> domain(domain, true);
                 default -> throw new SchemaRenderException("The " + kind(object) + " " + object.name() + " cannot be in the file only as a dependency");
-            }));
+            })));
         }
-        return RenderedFile.join(options.annotations() ? objects : objects.stream().map(PostgresRenderer::withoutAnnotations).toList());
+        List<RenderedObject> statements = LoadEdges.withObjectEdges(Dialect.POSTGRESQL, objects).stream()
+            .map(statement -> options.annotations() ? statement : withoutAnnotations(statement))
+            .toList();
+        return RenderedFile.join(statements, options.order());
     }
 
     /** The object without the annotation lines above it, but for the column annotations. */
@@ -141,7 +154,7 @@ public final class PostgresRenderer
     {
         String noColumns = Annotations.line(Annotations.NO_COLUMNS);
         List<String> headers = object.headerLines().stream().filter(line -> ColumnAnnotation.isColumnLine(line) || line.equals(noColumns)).toList();
-        return new RenderedObject(object.schema(), object.name(), object.kind(), headers, object.statement());
+        return object.withHeaderLines(headers);
     }
 
     /** @throws SchemaRenderException when there are dependency objects, naming each with the objects that need it */
@@ -175,35 +188,34 @@ public final class PostgresRenderer
      * @param neededBy what needs each of them, by its key, as {@link #describe} names it, in alphabetical order
      * @param edges the edges to them, in the order they were found
      */
-    private record Dependencies(Map<Key, DatabaseObject> objects, Map<Key, Set<String>> neededBy, List<MissingDependency> edges)
-    {
-    }
-
-    /** What a reference points to: an object by kind and name. Routines are left out, as overloads share them. */
-    private record Key(ObjectKind kind, ObjectName name)
+    private record Dependencies(Map<LoadEdges.Key, DatabaseObject> objects, Map<LoadEdges.Key, Set<String>> neededBy, List<MissingDependency> edges)
     {
     }
 
     /**
-     * The objects that the rendered ones need, along {@link DatabaseObject#dependsOn()}, and that the file does not hold as selected ones, by their keys.
+     * The objects that the rendered ones need, along the {@link #DEPENDENCY_REASONS} edges of {@link DatabaseObject#dependsOn()}, and that the file does
+     * not hold as selected ones, by their keys.
      *
      * @param withoutMissing whether a reference to no object of the model is left out, as the file leaves out the dependencies anyway
      * @throws SchemaRenderException when a reference points to no object of the model, unless {@code withoutMissing}; it names every such reference
      */
     private static Dependencies dependencies(SchemaModel model, List<DatabaseObject> selected, boolean withoutMissing)
     {
-        Map<Key, DatabaseObject> byKey = new HashMap<>();
-        model.objects().stream().filter(object -> !(object instanceof Routine)).forEach(object -> byKey.put(new Key(object.kind(), object.name()), object));
-        Set<Key> selectedKeys = selected.stream().map(object -> new Key(object.kind(), object.name())).collect(Collectors.toSet());
-        Map<Key, DatabaseObject> result = new LinkedHashMap<>();
-        Map<Key, Set<String>> neededBy = new HashMap<>();
+        Map<LoadEdges.Key, DatabaseObject> byKey = new HashMap<>();
+        model.objects().forEach(object -> byKey.put(LoadEdges.Key.of(Dialect.POSTGRESQL, object), object));
+        Set<LoadEdges.Key> selectedKeys = selected.stream().map(object -> LoadEdges.Key.of(Dialect.POSTGRESQL, object)).collect(Collectors.toSet());
+        Map<LoadEdges.Key, DatabaseObject> result = new LinkedHashMap<>();
+        Map<LoadEdges.Key, Set<String>> neededBy = new HashMap<>();
         Set<MissingDependency> edges = new LinkedHashSet<>();
         Set<MissingDependency> unknown = new LinkedHashSet<>();
         Deque<DatabaseObject> found = new ArrayDeque<>(selected);
         while (!found.isEmpty()) {
             DatabaseObject object = found.remove();
             for (Reference reference : object.dependsOn()) {
-                Key key = new Key(reference.kind(), reference.name());
+                if (!DEPENDENCY_REASONS.contains(reference.reason())) {
+                    continue;
+                }
+                LoadEdges.Key key = LoadEdges.Key.of(Dialect.POSTGRESQL, reference);
                 DatabaseObject target = byKey.get(key);
                 if (target == null && withoutMissing) {
                     continue;

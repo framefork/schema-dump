@@ -2,20 +2,9 @@ CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
-CREATE TYPE app._odd AS ENUM ('a');
+CREATE SEQUENCE app.customer_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
 
-CREATE TYPE app.address AS (
-  street text,
-  zip character varying(10),
-  state app.state,
-  amount app.amount,
-  tags text[],
-  matrix integer[][],
-  required app.required,
-  texts app.texts,
-  at timestamp(3) with time zone,
-  took interval minute to second(2)
-);
+CREATE TYPE app._odd AS ENUM ('a');
 
 CREATE TYPE app."default" AS ENUM ('a');
 
@@ -39,12 +28,6 @@ CREATE TYPE app.with_view AS (
 
 CREATE TYPE app_reporting.ids AS RANGE (SUBTYPE = bigint, MULTIRANGE_TYPE_NAME = app_reporting.ids_multirange);
 
-CREATE TYPE elsewhere.pair AS (
-  a elsewhere.number,
-  b integer[],
-  c elsewhere.code
-);
-
 CREATE DOMAIN app.amount AS integer
   CONSTRAINT amount_check CHECK ((VALUE > 0));
 
@@ -52,9 +35,26 @@ CREATE DOMAIN app.required AS numeric(8,3) NOT NULL;
 
 CREATE DOMAIN app.texts AS character varying(4)[];
 
+CREATE TYPE app.address AS (
+  street text,
+  zip character varying(10),
+  state app.state,
+  amount app.amount,
+  tags text[],
+  matrix integer[][],
+  required app.required,
+  texts app.texts,
+  at timestamp(3) with time zone,
+  took interval minute to second(2)
+);
+
 CREATE DOMAIN elsewhere.number AS numeric(5,1) NOT NULL;
 
-CREATE SEQUENCE app.customer_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
+CREATE TYPE elsewhere.pair AS (
+  a elsewhere.number,
+  b integer[],
+  c elsewhere.code
+);
 
 CREATE TABLE app."both" (
   i integer,
@@ -162,10 +162,6 @@ CREATE FUNCTION app.crlf_body() RETURNS integer
 AS $function$SELECT 1;
 SELECT '$'
 ::text IS NULL; SELECT 2$function$;
-
-CREATE FUNCTION app.customer_views() RETURNS SETOF app.customer_view
- LANGUAGE sql
-AS $function$SELECT * FROM app.customer_view$function$;
 
 CREATE FUNCTION app.customers(a app.state) RETURNS SETOF app.customer
  LANGUAGE sql
@@ -359,10 +355,6 @@ AS $function$SELECT b$function$;
 CREATE FUNCTION app.pairs() RETURNS SETOF elsewhere.pair
  LANGUAGE sql
 AS $function$SELECT NULL::elsewhere.pair$function$;
-
-CREATE FUNCTION app.place_views() RETURNS SETOF elsewhere.place_view
- LANGUAGE sql
-AS $function$SELECT * FROM elsewhere.place_view$function$;
 
 CREATE FUNCTION app.places() RETURNS SETOF elsewhere.place
  LANGUAGE sql
@@ -578,12 +570,20 @@ CREATE VIEW app.customer_view AS
    FROM app.customer;
 ALTER VIEW app.customer_view ALTER COLUMN id SET DEFAULT 7;
 
+CREATE FUNCTION app.customer_views() RETURNS SETOF app.customer_view
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer_view$function$;
+
 CREATE VIEW elsewhere.place_view AS
 /* body not dumped */
 SELECT
   NULL::integer AS id,
   NULL::elsewhere.number AS number
 WHERE false;
+
+CREATE FUNCTION app.place_views() RETURNS SETOF elsewhere.place_view
+ LANGUAGE sql
+AS $function$SELECT * FROM elsewhere.place_view$function$;
 
 CREATE MATERIALIZED VIEW app.customer_stored AS
  SELECT id,

@@ -82,6 +82,7 @@ schemas as dependencies, because the routines take their default collation from 
 
 | Option | Default | What it does |
 | --- | --- | --- |
+| `order` | `LOAD` | `LOAD` puts each object after the objects it needs, `CANONICAL` orders by kind and name only, see [The file](#the-file). |
 | `views` | `FULL` | `NONE` leaves views and materialized views out, `SIGNATURES` writes each with a placeholder select, `FULL` writes the select the database prints. |
 | `routines` | `FULL` | The same for functions, procedures and aggregates. A placeholder body fails when the routine is called. |
 | `annotations` | off | Whether to write the annotation comments, see [The file](#the-file). |
@@ -100,6 +101,7 @@ snapshots have the form that these options give:
 
 ```java
 RenderOptions.builder()
+    .order(RenderOrder.CANONICAL)
     .views(CodeMode.SIGNATURES)
     .routines(CodeMode.SIGNATURES)
     .annotations(true)
@@ -142,8 +144,16 @@ PostgreSQL needs a role that can connect. The catalog shows every definition to 
 
 ## The file
 
-The file holds one statement per object, qualified by its schema, with a blank line between objects and a line break at the end. The objects come by kind (schemas, types, domains, sequences, tables,
-functions, procedures, views, materialized views), then by schema, then by name, in Unicode code point order. The order depends on no database collation.
+The file holds one statement per object, qualified by its schema, with a blank line between objects and a line break at the end. The `order` render option decides the order of the objects:
+
+- `LOAD`, the default, puts every object after its schema and after the objects of the file that it needs along the model's edges (`dependsOn`). Foreign keys and the ownership of a sequence
+  do not delay an object, so tables that reference each other are no cycle. Where the edges leave a choice, the objects come by
+  kind (schemas, sequences, types, domains, tables, functions, procedures, views, materialized views), then by schema, then by name. Sequences come before types, because PostgreSQL refuses a
+  sequence with the name of a type in its schema. When objects need each other in a cycle, the renderer fails and names the cycle.
+- `CANONICAL` goes by kind (schemas, types, domains, sequences, tables, functions, procedures, views, materialized views), then by schema, then by name, whatever the edges say. An object's place
+  depends only on its own kind and name, which keeps diffs between two dumps small.
+
+Names compare by Unicode code point, so the order depends on no database collation.
 
 The annotations are comment lines above a statement. They carry what SQL cannot state, so the file stays valid SQL that any client loads. Each line is `-- @<name>`, then a space and the payload when
 the annotation has one:
@@ -176,10 +186,10 @@ A reader finds the annotations and placeholders with the classes of `org.framefo
 
 ### Limits
 
-The file does not always load into an empty server. It is a description of the schema, in an order that keeps diffs stable, not a script that recreates it. These are the known cases:
+The file does not always load into an empty server. These are the known cases:
 
-- The order follows the kinds and the names, not the uses. On MySQL, a foreign key to a table that comes later in name order fails unless `FOREIGN_KEY_CHECKS` is off. On PostgreSQL, a partition can
-  come before its parent, and a function before the view whose rows it returns.
+- The model records few uses as edges: the rows a function returns, and the domains of columns and domains. The `LOAD` order follows only those, and the `CANONICAL` order none. On MySQL, a
+  foreign key to a table that comes later in name order fails unless `FOREIGN_KEY_CHECKS` is off. On PostgreSQL, a partition can come before its parent, and a view before a view it reads.
 - The file holds no extensions, foreign servers, triggers, events, grants or owners. It holds no objects outside the loaded schemas, apart from the dependencies.
 - A MySQL routine loads as it did only in the SQL mode it was created with, and the file does not state that mode. With the routine mode `FULL`, the renderer fails on a MySQL routine that is not
   written in SQL, such as one in JavaScript.

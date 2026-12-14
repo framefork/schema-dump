@@ -8,8 +8,8 @@ import java.util.function.Predicate;
  * {@link #builder()}; every field has a default, and the builder rejects nulls. Immutable, but without value semantics: it holds a predicate, which has no
  * equality.
  *
- * <p>The defaults give a file of the code as the database prints it: views and routines in full, no annotations, the dependency objects, the
- * {@code AUTO_INCREMENT} counters left out and everything else kept.
+ * <p>The defaults give a file of the code as the database prints it, in an order that loads into an empty database: views and routines in full, no
+ * annotations, the dependency objects, the {@code AUTO_INCREMENT} counters left out and everything else kept.
  */
 public final class RenderOptions
 {
@@ -17,6 +17,7 @@ public final class RenderOptions
     /** The message that calling a MySQL procedure fails with when the file holds only its signature, unless the options name another. */
     public static final String DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE = "body not dumped";
 
+    private final RenderOrder order;
     private final CodeMode views;
     private final CodeMode routines;
     private final boolean annotations;
@@ -30,6 +31,7 @@ public final class RenderOptions
 
     private RenderOptions(Builder builder)
     {
+        this.order = builder.order;
         this.views = builder.views;
         this.routines = builder.routines;
         this.annotations = builder.annotations;
@@ -43,8 +45,8 @@ public final class RenderOptions
     }
 
     /**
-     * Views and routines with their code, no annotations, the dependency objects, the {@code AUTO_INCREMENT} counters left out, and the table options and
-     * definers as the database prints them.
+     * The {@link RenderOrder#LOAD} order, views and routines with their code, no annotations, the dependency objects, the {@code AUTO_INCREMENT} counters
+     * left out, and the table options and definers as the database prints them.
      */
     public static RenderOptions defaults()
     {
@@ -54,6 +56,12 @@ public final class RenderOptions
     public static Builder builder()
     {
         return new Builder();
+    }
+
+    /** The order of the objects in the file. {@link RenderOrder#LOAD} by default. */
+    public RenderOrder order()
+    {
+        return order;
     }
 
     /** How much of the views and materialized views the file holds. {@link CodeMode#FULL} by default. */
@@ -136,7 +144,7 @@ public final class RenderOptions
     @Override
     public String toString()
     {
-        return "RenderOptions[views=" + views + ", routines=" + routines + ", annotations=" + annotations + ", columnAnnotations=" + columnAnnotationsDescription
+        return "RenderOptions[order=" + order + ", views=" + views + ", routines=" + routines + ", annotations=" + annotations + ", columnAnnotations=" + columnAnnotationsDescription
             + ", dependencies=" + dependencies + ", stripAutoIncrement=" + stripAutoIncrement + ", stripTableOptions=" + stripTableOptions + ", definer=" + definer
             + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + "]";
     }
@@ -145,6 +153,7 @@ public final class RenderOptions
     public static final class Builder
     {
 
+        private RenderOrder order = RenderOrder.LOAD;
         private CodeMode views = CodeMode.FULL;
         private CodeMode routines = CodeMode.FULL;
         private boolean annotations;
@@ -158,6 +167,12 @@ public final class RenderOptions
 
         private Builder()
         {
+        }
+
+        public Builder order(RenderOrder order)
+        {
+            this.order = Objects.requireNonNull(order, "order");
+            return this;
         }
 
         public Builder views(CodeMode mode)

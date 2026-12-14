@@ -1,5 +1,6 @@
 package org.framefork.schema.dump;
 
+import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -14,10 +15,16 @@ import org.jspecify.annotations.Nullable;
  * @param arrayType the array type of the range type
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
+ * @param dependsOn see {@link DatabaseObject#dependsOn()}
  */
-public record RangeType(ObjectName name, DataType subtype, ObjectName multirange, boolean multirangeSelected, ObjectName arrayType, @Nullable String comment, boolean dependency)
-    implements DatabaseObject
+public record RangeType(ObjectName name, DataType subtype, ObjectName multirange, boolean multirangeSelected, ObjectName arrayType, @Nullable String comment, boolean dependency,
+    List<Reference> dependsOn) implements DatabaseObject
 {
+
+    public RangeType
+    {
+        dependsOn = List.copyOf(dependsOn);
+    }
 
     @Override
     public ObjectKind kind()

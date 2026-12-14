@@ -8,6 +8,7 @@ import java.util.regex.Pattern;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DefinerMode;
+import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
@@ -18,6 +19,8 @@ import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.format.ColumnAnnotation;
 import org.framefork.schema.dump.format.MySqlViewPlaceholder;
+import org.framefork.schema.dump.internal.LoadEdges;
+import org.framefork.schema.dump.internal.LoadEdges.ObjectStatement;
 import org.framefork.schema.dump.internal.RenderedFile;
 import org.framefork.schema.dump.internal.RenderedObject;
 import org.jspecify.annotations.Nullable;
@@ -60,22 +63,23 @@ public final class MySqlRenderer
      */
     public static String render(SchemaModel model, RenderOptions options)
     {
-        List<RenderedObject> result = new ArrayList<>();
+        List<ObjectStatement> result = new ArrayList<>();
         for (Table table : model.objects(Table.class)) {
-            result.add(table(table, options));
+            result.add(new ObjectStatement(table, table(table, options)));
         }
         if (options.views() != CodeMode.NONE) {
             for (View view : model.objects(View.class)) {
-                result.add(options.views() == CodeMode.SIGNATURES ? viewSignature(view, options) : view(view, options));
+                result.add(new ObjectStatement(view, options.views() == CodeMode.SIGNATURES ? viewSignature(view, options) : view(view, options)));
             }
         }
         if (options.routines() != CodeMode.NONE) {
             String defaultCollation = commonCollation(model);
             for (Routine routine : model.objects(Routine.class)) {
-                result.add(MySqlRoutineRenderer.render(routine, options.routines(), defaultCollation, options.mysqlProcedurePlaceholderMessage()));
+                result.add(new ObjectStatement(routine, MySqlRoutineRenderer.render(routine, options.routines(), defaultCollation, options.mysqlProcedurePlaceholderMessage())));
             }
         }
-        return RenderedFile.join(result);
+        List<RenderedObject> statements = LoadEdges.withObjectEdges(Dialect.MYSQL, result);
+        return RenderedFile.join(statements, options.order());
     }
 
     private static RenderedObject table(Table table, RenderOptions options)

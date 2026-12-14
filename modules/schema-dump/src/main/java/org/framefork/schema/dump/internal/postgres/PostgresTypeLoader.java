@@ -153,7 +153,7 @@ final class PostgresTypeLoader
             List<Column> attributes = columns.getOrDefault(type.relation(), List.of());
             result.add(type.composite()
                 ? new CompositeType(type.name(), attributes, type.comment(), type.dependency(), columnTypes.of(attributes))
-                : new EnumType(type.name(), labels.getOrDefault(type.oid(), List.of()), type.comment(), type.dependency()));
+                : new EnumType(type.name(), labels.getOrDefault(type.oid(), List.of()), type.comment(), type.dependency(), List.of()));
         }
         return result;
     }
@@ -179,7 +179,7 @@ final class PostgresTypeLoader
                 continue;
             }
             DataType subtype = Objects.requireNonNull(subtypes.get(range.subtype()), "the subtype of a range type");
-            result.add(new RangeType(range.name(), subtype, range.multirange(), multirangeSelected, range.arrayType(), range.comment(), !selected));
+            result.add(new RangeType(range.name(), subtype, range.multirange(), multirangeSelected, range.arrayType(), range.comment(), !selected, List.of()));
         }
         return result;
     }
