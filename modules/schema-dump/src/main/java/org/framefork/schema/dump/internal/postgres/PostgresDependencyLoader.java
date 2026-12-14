@@ -19,6 +19,7 @@ import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.EnumType;
+import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.Extension;
 import org.framefork.schema.dump.ForeignDataWrapper;
 import org.framefork.schema.dump.ForeignServer;
@@ -306,7 +307,7 @@ final class PostgresDependencyLoader
             case TYPE, DOMAIN -> Reference.Reason.TYPE_USAGE;
             case FUNCTION, PROCEDURE -> Reference.Reason.ROUTINE_USAGE;
             case FOREIGN_SERVER, FOREIGN_DATA_WRAPPER -> Reference.Reason.SERVER_USAGE;
-            case SCHEMA, TRIGGER, RULE -> null;
+            case SCHEMA, TRIGGER, RULE, EVENT -> null;
         };
     }
 
@@ -366,15 +367,16 @@ final class PostgresDependencyLoader
                 view.showCreate(), view.definer(), view.options(), view.checkOption(), view.access());
             case Routine routine -> new Routine(routine.name(), routine.type(), routine.parameters(), routine.returnType(), routine.returnsSet(), routine.rowType(),
                 routine.overload(), routine.argumentOrder(), routine.aggregate(), routine.definition(), routine.definitionArguments(), routine.definitionResult(),
-                routine.sqlBody(), routine.comment(), routine.dependency(), dependsOn, routine.language(), routine.sqlMode(), routine.access());
+                routine.sqlBody(), routine.comment(), routine.dependency(), dependsOn, routine.language(), routine.sqlMode(), routine.access(), routine.definer());
             case Extension extension -> new Extension(extension.name(), extension.version(), extension.comment(), extension.dependency(), dependsOn);
             case ForeignDataWrapper wrapper -> new ForeignDataWrapper(wrapper.name(), wrapper.handler(), wrapper.validator(), wrapper.options(), wrapper.comment(),
                 wrapper.dependency(), dependsOn, wrapper.access());
             case ForeignServer server -> new ForeignServer(server.name(), server.wrapper(), server.type(), server.version(), server.options(), server.comment(),
                 server.dependency(), dependsOn, server.access());
             case Trigger trigger -> new Trigger(trigger.name(), trigger.table(), trigger.definition(), trigger.state(), trigger.constraint(), trigger.comment(),
-                trigger.dependency(), dependsOn, trigger.clonedFrom());
+                trigger.dependency(), dependsOn, trigger.clonedFrom(), trigger.action(), trigger.definer(), trigger.sqlMode());
             case Rule rule -> new Rule(rule.name(), rule.table(), rule.definition(), rule.state(), rule.comment(), rule.dependency(), dependsOn);
+            case Event event -> new Event(event.name(), event.definition(), event.definer(), event.sqlMode(), event.timeZone(), event.comment(), event.dependency(), dependsOn);
         };
     }
 }

@@ -25,14 +25,30 @@ class RenderOptionsTest
         assertThat(options.definer()).isEqualTo(DefinerMode.KEEP);
         assertThat(options.mysqlProcedurePlaceholderMessage()).isEqualTo("body not dumped");
         assertThat(List.of(options.fullAggregates(), options.viewOptions(), options.sequenceOptions(), options.typedTables(), options.notNullConstraints())).containsOnly(true);
-        assertThat(List.of(options.sessionPreamble(), options.separateConstraints(), options.foreignTableOptions())).containsOnly(true);
+        assertThat(List.of(options.sessionPreamble(), options.separateConstraints(), options.foreignTableOptions(), options.storedSqlModes())).containsOnly(true);
+        assertThat(options.definerAccount()).isNull();
         assertThat(List.of(options.foreignServerOptions(), options.extensionVersions(), options.inheritedColumns(), options.systemObjects(), options.owners(), options.grants(),
             options.rowLevelSecurity(), options.sequenceValues())).containsOnly(false);
         assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
         assertThat(options).hasToString("RenderOptions[order=LOAD, views=FULL, routines=FULL, annotations=false, columnAnnotations=none, dependencies=RENDER, stripAutoIncrement=true,"
             + " stripTableOptions=false, definer=KEEP, mysqlProcedurePlaceholderMessage=body not dumped, fullAggregates=true, viewOptions=true, sequenceOptions=true,"
             + " typedTables=true, notNullConstraints=true, foreignServerOptions=false, extensionVersions=false, sessionPreamble=true, separateConstraints=true,"
-            + " inheritedColumns=false, foreignTableOptions=true, systemObjects=false, owners=false, grants=false, rowLevelSecurity=false, sequenceValues=false]");
+            + " inheritedColumns=false, foreignTableOptions=true, systemObjects=false, owners=false, grants=false, rowLevelSecurity=false, sequenceValues=false,"
+            + " storedSqlModes=true]");
+    }
+
+    @Test
+    void theDefinerModeRewriteTakesTheAccount()
+    {
+        RenderOptions options = RenderOptions.builder().definer(DefinerMode.REWRITE, "app@%").build();
+
+        assertThat(options.definer()).isEqualTo(DefinerMode.REWRITE);
+        assertThat(options.definerAccount()).isEqualTo("app@%");
+        assertThat(options.toString()).contains("definer=REWRITE app@%,");
+        assertThat(RenderOptions.builder().definer(DefinerMode.REWRITE, "app@%").definer(DefinerMode.STRIP).build().definerAccount()).isNull();
+        assertThatThrownBy(() -> RenderOptions.builder().definer(DefinerMode.REWRITE)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("user@host");
+        assertThatThrownBy(() -> RenderOptions.builder().definer(DefinerMode.KEEP, "app@%")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RenderOptions.builder().definer(DefinerMode.REWRITE, "app")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

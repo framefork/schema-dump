@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -18,12 +19,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.DefinerMode;
+import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.RenderOptions;
@@ -35,6 +41,7 @@ import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.framefork.schema.dump.View;
 import org.junit.jupiter.api.AfterAll;
@@ -44,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.Container.ExecResult;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -78,9 +86,16 @@ abstract class MySqlGoldenSuite
         DEFAULTS_FIXTURES.put("reloaded", List.of("reloaded"));
         DEFAULTS_FIXTURES.put("reloaded-without-sql-mode", List.of("reloaded_without_sql_mode"));
         DEFAULTS_FIXTURES.put("extras", List.of("extras"));
+        DEFAULTS_FIXTURES.put("definers", List.of("definers"));
     }
 
+    /** The account that the definer mode {@code REWRITE} writes in the golden files. */
+    private static final String REWRITTEN_DEFINER = "app@%";
+
     private MySQLContainer container;
+
+    /** An empty server of the same image, which the files of the source load into with the {@code mysql} client. */
+    private MySQLContainer target;
 
     /** The image to test, pinned to a patch version. */
     abstract String image();
@@ -114,7 +129,7 @@ abstract class MySqlGoldenSuite
         return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
             .foreignServerOptions(false).extensionVersions(false).sessionPreamble(false)
             .separateConstraints(false).inheritedColumns(true).foreignTableOptions(false).systemObjects(true)
-            .owners(false).grants(false).rowLevelSecurity(false).sequenceValues(false)
+            .owners(false).grants(false).rowLevelSecurity(false).sequenceValues(false).storedSqlModes(false)
             .views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
             .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }
@@ -177,7 +192,12 @@ abstract class MySqlGoldenSuite
             Case.of("reloaded", "defaults", schemas("reloaded"), signatures()),
             Case.of("reloaded-without-sql-mode", "defaults", schemas("reloaded_without_sql_mode"), signatures()),
             Case.of("extras", "routines-none_views-full", schemas("extras"), render(CodeMode.FULL, CodeMode.NONE)),
-            Case.of("extras", "routines-none_views-full_schemas-app-and-extras", schemas("app", "extras"), render(CodeMode.FULL, CodeMode.NONE))));
+            Case.of("extras", "routines-none_views-full_schemas-app-and-extras", schemas("app", "extras"), render(CodeMode.FULL, CodeMode.NONE)),
+            Case.of("definers", "routines-full_views-full", schemas("definers"), render(CodeMode.FULL, CodeMode.FULL)),
+            Case.of("definers", "schema-dump-defaults_definer-strip", LoadOptions.builder().schemas("definers"), RenderOptions.builder().definer(DefinerMode.STRIP)),
+            Case.of("definers", "schema-dump-defaults_definer-rewrite", LoadOptions.builder().schemas("definers"),
+                RenderOptions.builder().definer(DefinerMode.REWRITE, REWRITTEN_DEFINER)),
+            Case.of("definers", "schema-dump-defaults_without-stored-sql-modes", LoadOptions.builder().schemas("definers"), RenderOptions.builder().storedSqlModes(false))));
         for (Map.Entry<String, List<String>> fixture : DEFAULTS_FIXTURES.entrySet()) {
             cases.add(Case.of(fixture.getKey(), "schema-dump-defaults", LoadOptions.builder().schemas(fixture.getValue()), RenderOptions.builder()));
         }
@@ -196,14 +216,24 @@ abstract class MySqlGoldenSuite
         return List.of();
     }
 
+    /** A server of the image whose event scheduler is off, so the events of the fixtures and of the files never run. Not started. */
+    private MySQLContainer server()
+    {
+        MySQLContainer server = new MySQLContainer(DockerImageName.parse(image()).asCompatibleSubstituteFor("mysql"));
+        server.withTmpFs(Map.of("/var/lib/mysql", "rw"));
+        server.withLabel("purpose", "schema-dump-golden-test");
+        server.withCommand("--event-scheduler=OFF");
+        return server;
+    }
+
     @BeforeAll
     void startTheDatabaseWithTheFixtures() throws Exception
     {
-        container = new MySQLContainer(DockerImageName.parse(image()).asCompatibleSubstituteFor("mysql"));
+        container = server();
         container.withDatabaseName("app");
-        container.withTmpFs(Map.of("/var/lib/mysql", "rw"));
-        container.withLabel("purpose", "schema-dump-golden-test");
+        target = server();
         container.start();
+        target.start();
         try (Connection connection = root(); Statement statement = connection.createStatement()) {
             statement.execute("CREATE DATABASE `app_reporting`");
             load(statement, "schema");
@@ -230,11 +260,123 @@ abstract class MySqlGoldenSuite
             reload(statement, "reloaded", mysqldump);
             reload(statement, "reloaded_without_sql_mode", mysqldump.replace(", SQL_MODE='NO_AUTO_VALUE_ON_ZERO'", ""));
             load(statement, "extras");
+            load(statement, "definers");
             for (String fixture : extraFixtures()) {
                 load(statement, fixture);
             }
             statement.execute("CREATE USER '" + RESTRICTED_USER + "'@'%' IDENTIFIED BY '" + RESTRICTED_USER + "'");
             statement.execute("GRANT SELECT, EXECUTE ON `app`.* TO '" + RESTRICTED_USER + "'@'%'");
+            statement.execute("GRANT SELECT ON `definers`.* TO '" + RESTRICTED_USER + "'@'%'");
+        }
+        // The accounts that the files name as definers, which a file does not create.
+        try (Connection connection = targetRoot(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE USER 'schema_dump_definer'@'localhost'");
+        }
+    }
+
+    @Test
+    void theEventSchedulerIsOffInBothServers() throws Exception
+    {
+        for (Connection connection : List.of(root(), targetRoot())) {
+            try (connection; Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT @@GLOBAL.event_scheduler")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("OFF");
+            }
+        }
+    }
+
+    /**
+     * The routines of the fixture schema, and the definers fixture with its triggers and event, load with the {@code mysql} client into an empty server,
+     * each in its own SQL mode, and that server renders the same file. The {@code ansi} procedure keeps the SQL mode it was created in.
+     */
+    @Test
+    void routinesTriggersAndEventsLoadWithTheMysqlClientInTheirOwnSqlModes() throws Exception
+    {
+        LoadOptions routines = LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.SCHEMA, ObjectKind.FUNCTION, ObjectKind.PROCEDURE).build();
+        LoadOptions definers = LoadOptions.builder().schemas("definers").build();
+        String routinesFile;
+        String definersFile;
+        try (Connection connection = root()) {
+            routinesFile = dump(connection, routines, RenderOptions.defaults());
+            definersFile = dump(connection, definers, RenderOptions.defaults());
+        }
+        try (Connection connection = targetRoot(); Statement statement = connection.createStatement()) {
+            for (String schema : List.of("app", "app_reporting", "definers")) {
+                statement.execute("CREATE DATABASE `" + schema + "`");
+            }
+        }
+        applyToTarget("routines", routinesFile);
+        applyToTarget("definers", definersFile);
+        try (Connection connection = targetRoot()) {
+            assertThat(dump(connection, routines, RenderOptions.defaults())).isEqualTo(routinesFile);
+            assertThat(dump(connection, definers, RenderOptions.defaults())).isEqualTo(definersFile);
+            try (Statement statement = connection.createStatement();
+                 ResultSet rs = statement.executeQuery("SELECT SQL_MODE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'app' AND ROUTINE_NAME = 'ansi'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("ANSI_QUOTES,NO_BACKSLASH_ESCAPES");
+            }
+        }
+    }
+
+    /** Applies the file with the {@code mysql} client of the target, as root, in the character set utf8mb4, and fails on its first error. */
+    private void applyToTarget(String name, String file) throws Exception
+    {
+        String path = "/tmp/" + name + ".sql";
+        target.copyFileToContainer(Transferable.of(file), path);
+        ExecResult result = target.execInContainer(StandardCharsets.UTF_8, "sh", "-c",
+            "MYSQL_PWD=" + target.getPassword() + " mysql -uroot --default-character-set=utf8mb4 < " + path);
+        assertThat(result.getExitCode()).as("mysql < " + name + ":\n" + result.getStderr() + "\n" + result.getStdout()).isZero();
+    }
+
+    private Connection targetRoot() throws SQLException
+    {
+        return DriverManager.getConnection(target.getJdbcUrl(), "root", target.getPassword());
+    }
+
+    /**
+     * A user without the {@code TRIGGER} and {@code EVENT} privileges loads a schema with triggers and an event: MySQL shows it none of them, so the model
+     * has none, and the loader warns that it cannot confirm the privileges.
+     */
+    @Test
+    void aUserWithoutTheTriggerAndEventPrivilegesLoadsWithoutThemAndAWarning() throws Exception
+    {
+        List<String> warnings = new ArrayList<>();
+        Handler handler = new Handler()
+        {
+            @Override
+            public void publish(LogRecord record)
+            {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    warnings.add(record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush()
+            {
+            }
+
+            @Override
+            public void close()
+            {
+            }
+        };
+        Logger logger = Logger.getLogger("org.framefork.schema.dump.internal.mysql.MySqlLoader");
+        logger.addHandler(handler);
+        try (Connection connection = restricted(); Connection root = root()) {
+            SchemaModel restricted = SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
+            assertThat(restricted.objects(Table.class)).isNotEmpty();
+            assertThat(restricted.objects()).noneMatch(object -> object instanceof Trigger || object instanceof Event);
+            assertThat(warnings).anyMatch(warning -> warning.contains("the TRIGGER privilege on the schema definers"))
+                .anyMatch(warning -> warning.contains("the EVENT privilege on the schema definers"));
+
+            warnings.clear();
+            SchemaModel full = SchemaLoader.load(root, LoadOptions.builder().schemas("definers").build());
+            assertThat(full.objects(Trigger.class)).hasSize(3);
+            assertThat(full.objects(Event.class)).hasSize(2);
+            assertThat(warnings).isEmpty();
+        } finally {
+            logger.removeHandler(handler);
         }
     }
 
@@ -243,6 +385,9 @@ abstract class MySqlGoldenSuite
     {
         if (container != null) {
             container.stop();
+        }
+        if (target != null) {
+            target.stop();
         }
     }
 

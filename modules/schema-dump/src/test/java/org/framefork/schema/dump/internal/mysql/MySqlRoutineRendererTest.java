@@ -51,4 +51,25 @@ class MySqlRoutineRendererTest
         assertThat(MySqlRoutineRenderer.block("SELECT ';;'")).isEqualTo("DELIMITER $$\nSELECT ';;'\n$$\nDELIMITER ");
         assertThat(MySqlRoutineRenderer.block("SELECT ';; $$ // $3$'")).isEqualTo("DELIMITER $4$\nSELECT ';; $$ // $3$'\n$4$\nDELIMITER ");
     }
+
+    @Test
+    void aBlockInItsSqlModeAndTimeZoneSetsTheSessionsBackAfterIt()
+    {
+        assertThat(MySqlRoutineRenderer.inSqlMode("DELIMITER ;;\nBEGIN END\n;;\nDELIMITER ", "ANSI_QUOTES", "+02:00")).isEqualTo("""
+            SET @saved_sql_mode = @@SESSION.sql_mode;
+            SET SESSION sql_mode = 'ANSI_QUOTES';
+            SET @saved_time_zone = @@SESSION.time_zone;
+            SET SESSION time_zone = '+02:00';
+            DELIMITER ;;
+            BEGIN END
+            ;;
+            DELIMITER ;
+            SET SESSION sql_mode = @saved_sql_mode;
+            SET SESSION time_zone = @saved_time_zone""");
+        assertThat(MySqlRoutineRenderer.inSqlMode("SELECT 1", null, null)).isEqualTo("SELECT 1");
+        assertThat(MySqlQuoting.quoteString("back\\slash's\nline", false)).isEqualTo("'back\\slash''s\nline'");
+        assertThat(MySqlQuoting.forBackslashEscapes("`x'\\` enum('a\\\\b','c''d','e\\nf','g\\%') COMMENT 'h\\'i'", false))
+            .isEqualTo("`x'\\` enum('a\\b','c''d','e\nf','g\\%') COMMENT 'h''i'");
+        assertThat(MySqlQuoting.forBackslashEscapes("enum('a\\\\b')", true)).isEqualTo("enum('a\\\\b')");
+    }
 }

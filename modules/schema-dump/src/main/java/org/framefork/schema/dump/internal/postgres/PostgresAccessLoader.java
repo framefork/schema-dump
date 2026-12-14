@@ -301,7 +301,7 @@ final class PostgresAccessLoader
                 view.dependsOn(), view.showCreate(), view.definer(), view.options(), view.checkOption(), access);
             case Routine routine -> new Routine(routine.name(), routine.type(), routine.parameters(), routine.returnType(), routine.returnsSet(), routine.rowType(),
                 routine.overload(), routine.argumentOrder(), routine.aggregate(), routine.definition(), routine.definitionArguments(), routine.definitionResult(),
-                routine.sqlBody(), routine.comment(), routine.dependency(), routine.dependsOn(), routine.language(), routine.sqlMode(), access);
+                routine.sqlBody(), routine.comment(), routine.dependency(), routine.dependsOn(), routine.language(), routine.sqlMode(), access, routine.definer());
             case ForeignDataWrapper wrapper -> new ForeignDataWrapper(wrapper.name(), wrapper.handler(), wrapper.validator(), wrapper.options(), wrapper.comment(),
                 wrapper.dependency(), wrapper.dependsOn(), access);
             case ForeignServer server -> new ForeignServer(server.name(), server.wrapper(), server.type(), server.version(), server.options(), server.comment(),

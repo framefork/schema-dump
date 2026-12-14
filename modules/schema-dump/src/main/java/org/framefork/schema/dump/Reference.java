@@ -68,5 +68,12 @@ public record Reference(ObjectKind kind, ObjectName name, List<DataType> argumen
         SERVER_USAGE,
         /** The object belongs to the extension, which creates it: the model holds it only as a dependency, or with the load option to read such objects. */
         EXTENSION_OBJECT,
+        /** A MySQL trigger is on the table. */
+        TRIGGER_TABLE,
+        /**
+         * A MySQL trigger fires right after the trigger of the same table, timing and event, so a file creates it after that one. Only the statements of a
+         * rendered file have such an edge: a reference cannot name a trigger.
+         */
+        TRIGGER_ORDER,
     }
 }

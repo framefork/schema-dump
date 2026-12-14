@@ -178,7 +178,8 @@ abstract class PostgresGoldenSuite
     {
         return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
             .foreignServerOptions(false).extensionVersions(false).sessionPreamble(false).separateConstraints(false).inheritedColumns(true).foreignTableOptions(false)
-            .systemObjects(true).owners(false).grants(false).rowLevelSecurity(false).sequenceValues(false);
+            .systemObjects(true).owners(false).grants(false).rowLevelSecurity(false).sequenceValues(false)
+            .storedSqlModes(false);
     }
 
     @BeforeAll

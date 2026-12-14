@@ -30,6 +30,7 @@ import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.EnumType;
+import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.Extension;
 import org.framefork.schema.dump.ForeignDataWrapper;
 import org.framefork.schema.dump.ForeignServer;
@@ -190,6 +191,7 @@ public final class PostgresRenderer
                         objects.add(new ObjectStatement(rule, rule(rule, views.contains(rule.table()))));
                     }
                 }
+                case Event event -> throw new SchemaRenderException("PostgreSQL has no events, so a PostgreSQL model cannot hold " + event.name());
             }
         }
         ranges.stream().filter(range -> withDependencies || !range.dependency()).forEach(range -> objects.add(new ObjectStatement(range, rangeType(range))));

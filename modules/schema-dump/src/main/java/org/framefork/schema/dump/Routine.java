@@ -29,12 +29,22 @@ import org.jspecify.annotations.Nullable;
  * @param language the language a MySQL routine is written in, such as {@code SQL} or {@code JAVASCRIPT}; null on PostgreSQL
  * @param sqlMode the SQL mode a MySQL routine was created in, as {@code SHOW CREATE} prints it, or null with the definition and on PostgreSQL
  * @param access the owner and privileges on PostgreSQL, see {@link Access}; null on MySQL and for a model built without them
+ * @param definer the account a MySQL routine runs as, as {@code user@host} the way {@code information_schema.ROUTINES} prints it; null on PostgreSQL
  */
 public record Routine(ObjectName name, Type type, List<Parameter> parameters, @Nullable DataType returnType, boolean returnsSet, @Nullable ObjectName rowType,
     @Nullable Integer overload, int argumentOrder, @Nullable Aggregate aggregate, @Nullable String definition, @Nullable String definitionArguments,
     @Nullable String definitionResult, @Nullable String sqlBody, @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String language,
-    @Nullable String sqlMode, @Nullable Access access) implements DatabaseObject
+    @Nullable String sqlMode, @Nullable Access access, @Nullable String definer) implements DatabaseObject
 {
+
+    /** Without the definer. */
+    public Routine(ObjectName name, Type type, List<Parameter> parameters, @Nullable DataType returnType, boolean returnsSet, @Nullable ObjectName rowType, @Nullable Integer overload,
+        int argumentOrder, @Nullable Aggregate aggregate, @Nullable String definition, @Nullable String definitionArguments, @Nullable String definitionResult, @Nullable String sqlBody,
+        @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String language, @Nullable String sqlMode, @Nullable Access access)
+    {
+        this(name, type, parameters, returnType, returnsSet, rowType, overload, argumentOrder, aggregate, definition, definitionArguments, definitionResult, sqlBody, comment, dependency, dependsOn,
+            language, sqlMode, access, null);
+    }
 
     /** Without access. */
     public Routine(ObjectName name, Type type, List<Parameter> parameters, @Nullable DataType returnType, boolean returnsSet, @Nullable ObjectName rowType, @Nullable Integer overload,

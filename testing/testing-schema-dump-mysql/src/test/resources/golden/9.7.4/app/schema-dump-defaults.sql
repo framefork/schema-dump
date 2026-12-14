@@ -136,17 +136,22 @@ CREATE TABLE `app_reporting`.`notes` (
   PRIMARY KEY (`my_row_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf16;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`Order_Label`(
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`Order_Label`(
   `order` bigint unsigned
 ) RETURNS varchar(20) CHARACTER SET latin1 COLLATE latin1_bin
     NO SQL
 RETURN concat('#', `order`)
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`discount`(
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`discount`(
   `rate` decimal(5,2),
   `days` int unsigned
 ) RETURNS decimal(12,4)
@@ -154,38 +159,53 @@ CREATE FUNCTION `app`.`discount`(
 RETURN rate * days
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`is_open`() RETURNS tinyint(1)
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`is_open`() RETURNS tinyint(1)
     NO SQL
 RETURN TRUE
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`orderLabels`() RETURNS set('a;\nb','c')
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`orderLabels`() RETURNS set('a;\nb','c')
     READS SQL DATA
     DETERMINISTIC
 RETURN 'c'
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`orders`() RETURNS int
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`orders`() RETURNS int
     NO SQL
 RETURN 1
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`origin`() RETURNS point
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`origin`() RETURNS point
     NO SQL
 RETURN NULL
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`recalculate`(
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`recalculate`(
   `a` int
 ) RETURNS int
     COMMENT 'the	function\r\n in  lines\n'
@@ -193,46 +213,64 @@ CREATE FUNCTION `app`.`recalculate`(
 RETURN a
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`seen_at`() RETURNS datetime(6)
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`seen_at`() RETURNS datetime(6)
     NO SQL
 RETURN NULL
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`settings`() RETURNS json
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`settings`() RETURNS json
     NO SQL
 RETURN '{}'
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app`.`total_items`() RETURNS bigint unsigned
+CREATE DEFINER=`root`@`%` FUNCTION `app`.`total_items`() RETURNS bigint unsigned
     READS SQL DATA
 BEGIN RETURN (SELECT count(*) FROM `app`.`order_items`); END
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app_reporting`.`day_label`(
+CREATE DEFINER=`root`@`%` FUNCTION `app_reporting`.`day_label`(
   `day` date
 ) RETURNS char(10)
     NO SQL
 RETURN day
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE FUNCTION `app_reporting`.`day_labels`() RETURNS int
+CREATE DEFINER=`root`@`%` FUNCTION `app_reporting`.`day_labels`() RETURNS int
     NO SQL
 RETURN 1
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE PROCEDURE `app`.`all_types`(
+CREATE DEFINER=`root`@`%` PROCEDURE `app`.`all_types`(
   IN `a_tiny` tinyint,
   IN `a_tinyu` tinyint unsigned,
   IN `a_tiny1` tinyint(1),
@@ -295,27 +333,36 @@ CREATE PROCEDURE `app`.`all_types`(
 SELECT 1
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES';
 DELIMITER ;;
-CREATE PROCEDURE `app`.`ansi`(
+CREATE DEFINER=`root`@`%` PROCEDURE `app`.`ansi`(
   IN `x\` int
 )
-    COMMENT 'back\\slash'
+    COMMENT 'back\slash'
 SELECT "x\", '\'
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE PROCEDURE `app`.`close_order`(
+CREATE DEFINER=`root`@`%` PROCEDURE `app`.`close_order`(
   IN `a` int,
   IN `b` int
 )
 SELECT a
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER $3$
-CREATE PROCEDURE `app`.`close_orders`(
+CREATE DEFINER=`root`@`%` PROCEDURE `app`.`close_orders`(
   IN `older_than` datetime(6),
   OUT `closed` int unsigned,
   INOUT `note` varchar(200),
@@ -338,9 +385,12 @@ DELIMITER ;
 END
 $3$
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE PROCEDURE `app`.`it's a ``proc``; žluť`(
+CREATE DEFINER=`root`@`%` PROCEDURE `app`.`it's a ``proc``; žluť`(
   IN `a-b` int,
   IN `from` int,
   IN `it``s` int,
@@ -349,9 +399,12 @@ CREATE PROCEDURE `app`.`it's a ``proc``; žluť`(
 SELECT 1
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE PROCEDURE `app`.`recalculate`(
+CREATE DEFINER=`root`@`%` PROCEDURE `app`.`recalculate`(
   IN `a` int,
   IN `b` int
 )
@@ -359,14 +412,18 @@ CREATE PROCEDURE `app`.`recalculate`(
 SELECT a
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
-CREATE PROCEDURE `app_reporting`.`recalculate`(
+CREATE DEFINER=`root`@`%` PROCEDURE `app_reporting`.`recalculate`(
   IN `day` date
 )
 SELECT day
 ;;
 DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
 
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`active_orders` AS select `app`.`orders`.`id` AS `id`,`app`.`orders`.`status` AS `status`,`app`.`orders`.`express` AS `express`,`app`.`orders`.`note` AS `note` from `app`.`orders`;
 

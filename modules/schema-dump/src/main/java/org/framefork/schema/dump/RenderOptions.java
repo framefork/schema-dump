@@ -2,6 +2,7 @@ package org.framefork.schema.dump;
 
 import java.util.Objects;
 import java.util.function.Predicate;
+import org.jspecify.annotations.Nullable;
 
 /**
  * How {@link SchemaRenderer} writes a {@link SchemaModel}: every choice about the file, none about which objects the database holds. Built with
@@ -28,6 +29,7 @@ public final class RenderOptions
     private final boolean stripAutoIncrement;
     private final boolean stripTableOptions;
     private final DefinerMode definer;
+    private final @Nullable String definerAccount;
     private final String mysqlProcedurePlaceholderMessage;
     private final boolean fullAggregates;
     private final boolean viewOptions;
@@ -45,6 +47,7 @@ public final class RenderOptions
     private final boolean grants;
     private final boolean rowLevelSecurity;
     private final boolean sequenceValues;
+    private final boolean storedSqlModes;
 
     private RenderOptions(Builder builder)
     {
@@ -58,6 +61,7 @@ public final class RenderOptions
         this.stripAutoIncrement = builder.stripAutoIncrement;
         this.stripTableOptions = builder.stripTableOptions;
         this.definer = builder.definer;
+        this.definerAccount = builder.definerAccount;
         this.mysqlProcedurePlaceholderMessage = builder.mysqlProcedurePlaceholderMessage;
         this.fullAggregates = builder.fullAggregates;
         this.viewOptions = builder.viewOptions;
@@ -75,6 +79,7 @@ public final class RenderOptions
         this.grants = builder.grants;
         this.rowLevelSecurity = builder.rowLevelSecurity;
         this.sequenceValues = builder.sequenceValues;
+        this.storedSqlModes = builder.storedSqlModes;
     }
 
     /**
@@ -157,12 +162,28 @@ public final class RenderOptions
     }
 
     /**
-     * What a MySQL view's {@code CREATE VIEW} says of the account its select runs as. {@link DefinerMode#KEEP} by default. The statements of routines never
-     * name their definer: the renderer builds them from the catalog without it.
+     * What the statement of a MySQL view, routine, trigger or event says of the account it runs as, its {@code DEFINER=}. {@link DefinerMode#KEEP} by
+     * default.
      */
     public DefinerMode definer()
     {
         return definer;
+    }
+
+    /** The account of {@link DefinerMode#REWRITE}, as {@code user@host}, or null with any other mode. */
+    public @Nullable String definerAccount()
+    {
+        return definerAccount;
+    }
+
+    /**
+     * Whether a MySQL routine, trigger or event is created in the SQL mode it was created with, and an event also in its time zone: the file sets them
+     * around its statement and sets the session's own back after it. Without them, it loads in the session's, which may read its body otherwise, such as a
+     * backslash in a string, and an event's schedule in another time zone. On by default.
+     */
+    public boolean storedSqlModes()
+    {
+        return storedSqlModes;
     }
 
     /**
@@ -334,11 +355,13 @@ public final class RenderOptions
     {
         return "RenderOptions[order=" + order + ", views=" + views + ", routines=" + routines + ", annotations=" + annotations + ", columnAnnotations=" + columnAnnotationsDescription
             + ", dependencies=" + dependencies + ", stripAutoIncrement=" + stripAutoIncrement + ", stripTableOptions=" + stripTableOptions + ", definer=" + definer
+            + (definerAccount == null ? "" : " " + definerAccount)
             + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + ", fullAggregates=" + fullAggregates + ", viewOptions=" + viewOptions
             + ", sequenceOptions=" + sequenceOptions + ", typedTables=" + typedTables + ", notNullConstraints=" + notNullConstraints + ", foreignServerOptions="
             + foreignServerOptions + ", extensionVersions=" + extensionVersions + ", sessionPreamble=" + sessionPreamble + ", separateConstraints=" + separateConstraints
             + ", inheritedColumns=" + inheritedColumns + ", foreignTableOptions=" + foreignTableOptions + ", systemObjects=" + systemObjects + ", owners=" + owners
-            + ", grants=" + grants + ", rowLevelSecurity=" + rowLevelSecurity + ", sequenceValues=" + sequenceValues + "]";
+            + ", grants=" + grants + ", rowLevelSecurity=" + rowLevelSecurity + ", sequenceValues=" + sequenceValues
+            + ", storedSqlModes=" + storedSqlModes + "]";
     }
 
     /** Builds {@link RenderOptions}. */
@@ -355,6 +378,7 @@ public final class RenderOptions
         private boolean stripAutoIncrement = true;
         private boolean stripTableOptions;
         private DefinerMode definer = DefinerMode.KEEP;
+        private @Nullable String definerAccount;
         private String mysqlProcedurePlaceholderMessage = DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE;
         private boolean fullAggregates = true;
         private boolean viewOptions = true;
@@ -372,6 +396,7 @@ public final class RenderOptions
         private boolean grants;
         private boolean rowLevelSecurity;
         private boolean sequenceValues;
+        private boolean storedSqlModes = true;
 
         private Builder()
         {
@@ -435,9 +460,40 @@ public final class RenderOptions
             return this;
         }
 
+        /** @throws IllegalArgumentException for {@link DefinerMode#REWRITE}, which needs the account, see {@link #definer(DefinerMode, String)} */
         public Builder definer(DefinerMode mode)
         {
-            this.definer = Objects.requireNonNull(mode, "mode");
+            if (Objects.requireNonNull(mode, "mode") == DefinerMode.REWRITE) {
+                throw new IllegalArgumentException("The definer mode REWRITE needs the account to write, as definer(DefinerMode.REWRITE, \"user@host\")");
+            }
+            this.definer = mode;
+            this.definerAccount = null;
+            return this;
+        }
+
+        /**
+         * The definer mode {@link DefinerMode#REWRITE} with its account.
+         *
+         * @param account the account, as {@code user@host}, such as {@code app@%}; the host is what follows the last {@code @}
+         * @throws IllegalArgumentException for another mode, or for an account without a {@code @}
+         */
+        public Builder definer(DefinerMode mode, String account)
+        {
+            Objects.requireNonNull(account, "account");
+            if (Objects.requireNonNull(mode, "mode") != DefinerMode.REWRITE) {
+                throw new IllegalArgumentException("Only the definer mode REWRITE takes an account, not " + mode);
+            }
+            if (account.lastIndexOf('@') <= 0) {
+                throw new IllegalArgumentException("The definer account is user@host, not " + account);
+            }
+            this.definer = mode;
+            this.definerAccount = account;
+            return this;
+        }
+
+        public Builder storedSqlModes(boolean storedSqlModes)
+        {
+            this.storedSqlModes = storedSqlModes;
             return this;
         }
 

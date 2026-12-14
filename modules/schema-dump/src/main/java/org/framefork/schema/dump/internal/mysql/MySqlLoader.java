@@ -16,31 +16,37 @@ import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.Dialect;
+import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
+import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.framefork.schema.dump.View;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Loads a live MySQL 8.4+ schema into a {@link SchemaModel}, from {@code SHOW CREATE} and {@code information_schema}: the schemas with their default
- * collations, the tables, the views with their columns, and the functions and procedures with their parameters.
+ * collations, the tables, the views with their columns, the functions and procedures with their parameters, the triggers of the tables and the events.
  *
- * <p>The model holds each {@code SHOW CREATE} statement untouched, and next to it what the renderer may leave out of it: the {@code AUTO_INCREMENT}
- * counter and the other options of a table, and the definer of a view.
+ * <p>The model holds each {@code SHOW CREATE} statement untouched, and next to it what the renderer may leave out of it or rewrite: the
+ * {@code AUTO_INCREMENT} counter and the other options of a table, the definer of a view, routine, trigger and event, and the SQL mode and time zone the
+ * statement was written in.
  *
  * <p>The connection needs to see the tables and views of the schemas: {@code SELECT} on them. {@code EXECUTE} on the schemas lets it see their routines;
  * the model has none, and the load does not fail, when the connection sees none. Without {@code SHOW VIEW}, the model holds a view without its
  * definition; without the global privilege {@code SHOW_ROUTINE}, it holds a routine without its definition, or fails as
- * {@link LoadOptions#unreadableDefinitions()} says. A MySQL model has no dependencies between objects, so {@link LoadOptions#dependencies()} changes
- * nothing. It uses {@code java.sql} only; the caller
- * brings the JDBC driver.
+ * {@link LoadOptions#unreadableDefinitions()} says. Without the {@code TRIGGER} privilege on a table, MySQL shows none of
+ * its triggers, and without the {@code EVENT} privilege on a schema, none of its events: the loader logs a warning through {@link System.Logger} when it
+ * cannot confirm them on the schema, and leaves out what MySQL does not show. A trigger points to its table, which is the only edge of a MySQL model and
+ * never makes an object a dependency, so {@link LoadOptions#dependencies()} changes nothing. It uses {@code java.sql} only; the caller brings the JDBC
+ * driver.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaLoader} is the API.
  */
@@ -49,6 +55,11 @@ public final class MySqlLoader
 
     /** MySQL's error of a missing privilege on a table, such as {@code SHOW VIEW}. */
     private static final int TABLE_ACCESS_DENIED = 1142;
+
+    /** MySQL's error of a missing privilege on a schema, such as {@code EVENT}. */
+    private static final int DATABASE_ACCESS_DENIED = 1044;
+
+    private static final System.Logger LOGGER = System.getLogger(MySqlLoader.class.getName());
 
     private MySqlLoader()
     {
@@ -71,6 +82,12 @@ public final class MySqlLoader
             }
             if (withRoutines) {
                 objects.addAll(routines(connection, schema, options));
+            }
+            if (kinds.contains(ObjectKind.TRIGGER)) {
+                objects.addAll(triggers(connection, schema, options));
+            }
+            if (kinds.contains(ObjectKind.EVENT)) {
+                objects.addAll(events(connection, schema, options));
             }
         }
         if (options.unreadableDefinitions() == UnreadableDefinitionMode.FAIL) {
@@ -235,7 +252,7 @@ public final class MySqlLoader
     {
         List<RoutineRow> rows = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(
-            "SELECT ROUTINE_NAME, ROUTINE_TYPE, DTD_IDENTIFIER, DATA_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, ROUTINE_COMMENT, EXTERNAL_LANGUAGE"
+            "SELECT ROUTINE_NAME, ROUTINE_TYPE, DTD_IDENTIFIER, DATA_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, ROUTINE_COMMENT, EXTERNAL_LANGUAGE, DEFINER"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE IN ('FUNCTION', 'PROCEDURE')")) {
             statement.setString(1, schema);
             try (ResultSet rs = statement.executeQuery()) {
@@ -248,7 +265,7 @@ public final class MySqlLoader
                     DataType returnType = function ? dataType(requireValue(rs.getString(3), "DTD_IDENTIFIER"), requireValue(rs.getString(4), "DATA_TYPE"), rs.getString(5), rs.getString(6))
                         : null;
                     rows.add(new RoutineRow(name(schema, name), function ? Routine.Type.FUNCTION : Routine.Type.PROCEDURE, returnType, emptyToNull(rs.getString(7)),
-                        Objects.requireNonNullElse(rs.getString(8), "SQL")));
+                        Objects.requireNonNullElse(rs.getString(8), "SQL"), rs.getString(9)));
                 }
             }
         }
@@ -260,13 +277,14 @@ public final class MySqlLoader
         for (RoutineRow row : rows) {
             Definition definition = definition(connection, row);
             result.add(new Routine(row.name(), row.type(), parameters.getOrDefault(List.of(row.type().name(), row.name().name()), List.of()), row.returnType(), false, null, null,
-                0, null, definition.statement(), null, null, null, row.comment(), false, List.of(), row.language(), definition.statement() == null ? null : definition.sqlMode()));
+                0, null, definition.statement(), null, null, null, row.comment(), false, List.of(), row.language(), definition.statement() == null ? null : definition.sqlMode(), null,
+                row.definer()));
         }
         return result;
     }
 
     /** A routine as {@code information_schema.ROUTINES} describes it; {@code returnType} is null for a procedure. */
-    private record RoutineRow(ObjectName name, Routine.Type type, @Nullable DataType returnType, @Nullable String comment, String language)
+    private record RoutineRow(ObjectName name, Routine.Type type, @Nullable DataType returnType, @Nullable String comment, String language, @Nullable String definer)
     {
     }
 
@@ -318,6 +336,128 @@ public final class MySqlLoader
         }
     }
 
+    /**
+     * The triggers of the schema's tables that the options select, in the order in which they fire on each table, timing and event. MySQL shows a user only
+     * the triggers of the tables on which it has the {@code TRIGGER} privilege, and says nothing of the others; the loader warns when it cannot confirm the
+     * privilege on the schema.
+     */
+    private static List<Trigger> triggers(Connection connection, String schema, LoadOptions options) throws SQLException
+    {
+        List<TriggerRow> rows = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+            "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER, DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?"
+                + " ORDER BY EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER")) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    String table = requireValue(rs.getString(2), "EVENT_OBJECT_TABLE");
+                    if (options.selects(schema, table)) {
+                        rows.add(new TriggerRow(name(schema, requireValue(rs.getString(1), "TRIGGER_NAME")), name(schema, table), new Trigger.Action(
+                            requireValue(rs.getString(3), "ACTION_TIMING"), requireValue(rs.getString(4), "EVENT_MANIPULATION"), rs.getInt(5)),
+                            requireValue(rs.getString(6), "DEFINER")));
+                    }
+                }
+            }
+        }
+        warnUnlessPrivileged(connection, schema, "TRIGGER", "the triggers of its tables");
+        List<Trigger> result = new ArrayList<>();
+        for (TriggerRow row : rows) {
+            Definition definition;
+            try {
+                definition = showCreate(connection, "TRIGGER", row.name(), 3);
+            } catch (SQLException e) {
+                if (e.getErrorCode() != TABLE_ACCESS_DENIED) {
+                    throw e;
+                }
+                LOGGER.log(System.Logger.Level.WARNING, "MySQL does not show this user the trigger " + row.name() + ", so the model leaves it out. Grant the user the"
+                    + " TRIGGER privilege on its table " + row.table());
+                continue;
+            }
+            result.add(new Trigger(row.name(), row.table(), Objects.requireNonNull(definition.statement(), "a trigger's statement"), Trigger.FiringState.ENABLED, false, null,
+                false, List.of(new Reference(ObjectKind.TABLE, row.table(), List.of(), Reference.Reason.TRIGGER_TABLE)), null, row.action(), row.definer(),
+                definition.sqlMode()));
+        }
+        return result;
+    }
+
+    /** A trigger as {@code information_schema.TRIGGERS} describes it. */
+    private record TriggerRow(ObjectName name, ObjectName table, Trigger.Action action, String definer)
+    {
+    }
+
+    /**
+     * The events of the schema that the options select. MySQL shows a user only the events of the schemas on which it has the {@code EVENT} privilege, and
+     * says nothing of the others; the loader warns when it cannot confirm the privilege.
+     */
+    private static List<Event> events(Connection connection, String schema, LoadOptions options) throws SQLException
+    {
+        List<EventRow> rows = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT EVENT_NAME, DEFINER, EVENT_COMMENT FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?")) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    String name = requireValue(rs.getString(1), "EVENT_NAME");
+                    if (options.selects(schema, name)) {
+                        rows.add(new EventRow(name(schema, name), requireValue(rs.getString(2), "DEFINER"), emptyToNull(rs.getString(3))));
+                    }
+                }
+            }
+        }
+        warnUnlessPrivileged(connection, schema, "EVENT", "its events");
+        List<Event> result = new ArrayList<>();
+        for (EventRow row : rows) {
+            ObjectName name = row.name();
+            try (Statement statement = connection.createStatement();
+                 ResultSet rs = statement.executeQuery("SHOW CREATE EVENT " + name.sql())) {
+                if (!rs.next()) {
+                    throw new SQLException("SHOW CREATE EVENT returned nothing for " + name);
+                }
+                result.add(new Event(name, requireValue(rs.getString(4), "SHOW CREATE EVENT of " + name), row.definer(), Objects.requireNonNullElse(rs.getString(2), ""),
+                    requireValue(rs.getString(3), "time_zone of " + name), row.comment(), false, List.of()));
+            } catch (SQLException e) {
+                if (e.getErrorCode() != DATABASE_ACCESS_DENIED) {
+                    throw e;
+                }
+                LOGGER.log(System.Logger.Level.WARNING, "MySQL does not show this user the event " + name + ", so the model leaves it out. Grant the user the EVENT"
+                    + " privilege on the schema " + schema);
+            }
+        }
+        return result;
+    }
+
+    /** An event as {@code information_schema.EVENTS} describes it. */
+    private record EventRow(ObjectName name, String definer, @Nullable String comment)
+    {
+    }
+
+    /**
+     * Logs a warning when {@code information_schema} cannot confirm that the user has the privilege on the whole schema, at the global or the schema
+     * level, without which MySQL silently shows the user fewer of the schema's objects. A privilege that only a role gives, or a grant on a pattern of
+     * schemas, cannot be confirmed so.
+     */
+    private static void warnUnlessPrivileged(Connection connection, String schema, String privilege, String what) throws SQLException
+    {
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT COUNT(*) FROM (
+                SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = (SELECT grantee FROM me) AND PRIVILEGE_TYPE = ?
+                UNION ALL
+                SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = (SELECT grantee FROM me) AND PRIVILEGE_TYPE = ? AND TABLE_SCHEMA = ?
+            ) granted
+            """.replace("FROM me", "FROM (SELECT CONCAT('''', LEFT(CURRENT_USER(), CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1),"
+                + " '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''') AS grantee) me"))) {
+            statement.setString(1, privilege);
+            statement.setString(2, privilege);
+            statement.setString(3, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (rs.next() && rs.getLong(1) > 0) {
+                    return;
+                }
+            }
+        }
+        LOGGER.log(System.Logger.Level.WARNING, "Cannot confirm that this user has the " + privilege + " privilege on the schema " + schema + ", without which MySQL"
+            + " does not show it " + what + ", so the model may lack some of them. Grant the user the privilege on the schema");
+    }
+
     private static DataType dataType(String sql, String dataType, @Nullable String characterSet, @Nullable String collation)
     {
         return new DataType(sql, new ObjectName("", dataType, "", dataType), false, null, characterSet, collation);
@@ -326,6 +466,18 @@ public final class MySqlLoader
     private static ObjectName name(String schema, String name)
     {
         return new ObjectName(schema, name, MySqlQuoting.quoteIdentifier(schema), MySqlQuoting.quoteIdentifier(name));
+    }
+
+    /** What {@code SHOW CREATE} prints of an object whose second column is its SQL mode, and the column {@code statement} its statement. */
+    private static Definition showCreate(Connection connection, String kind, ObjectName name, int statementColumn) throws SQLException
+    {
+        try (Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery("SHOW CREATE " + kind + " " + name.sql())) {
+            if (!rs.next()) {
+                throw new SQLException("SHOW CREATE " + kind + " returned nothing for " + name);
+            }
+            return new Definition(Objects.requireNonNullElse(rs.getString(2), ""), rs.getString(statementColumn));
+        }
     }
 
     private static String showCreate(Connection connection, String kind, ObjectName name) throws SQLException

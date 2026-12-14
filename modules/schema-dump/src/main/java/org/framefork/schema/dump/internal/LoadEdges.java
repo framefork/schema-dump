@@ -48,7 +48,8 @@ public final class LoadEdges
     {
         return switch (reason) {
             case FOREIGN_KEY, OWNED_BY -> false;
-            case ROW_TYPE, COLUMN_TYPE, BASE_TYPE, VIEW_USAGE, ROUTINE_USAGE, TYPE_USAGE, INHERITANCE, EXTENSION_MEMBER, SERVER_USAGE, EXTENSION_OBJECT -> true;
+            case ROW_TYPE, COLUMN_TYPE, BASE_TYPE, VIEW_USAGE, ROUTINE_USAGE, TYPE_USAGE, INHERITANCE, EXTENSION_MEMBER, SERVER_USAGE, EXTENSION_OBJECT, TRIGGER_TABLE,
+                TRIGGER_ORDER -> true;
         };
     }
 

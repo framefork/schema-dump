@@ -1,36 +1,46 @@
 package org.framefork.schema.dump.internal.mysql;
 
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
-import org.framefork.schema.dump.DefinerMode;
 import org.framefork.schema.dump.Dialect;
+import org.framefork.schema.dump.Event;
+import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
+import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.format.ColumnAnnotation;
 import org.framefork.schema.dump.format.MySqlViewPlaceholder;
-import org.framefork.schema.dump.internal.LoadEdges;
 import org.framefork.schema.dump.internal.LoadEdges.ObjectStatement;
+import org.framefork.schema.dump.internal.LoadEdges;
 import org.framefork.schema.dump.internal.RenderedFile;
 import org.framefork.schema.dump.internal.RenderedObject;
+import org.framefork.schema.dump.internal.StatementKind;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Writes a MySQL {@link SchemaModel} as DDL, laid out by {@link RenderedFile}: the {@code SHOW CREATE TABLE} of every table, then the functions and
- * procedures, then the {@code SHOW CREATE VIEW} of every view, each with its name qualified by its schema.
+ * procedures, then the {@code SHOW CREATE VIEW} of every view, then the triggers and the events, each with its name qualified by its schema. Routines,
+ * triggers and events stand in {@code DELIMITER} blocks for the {@code mysql} client, in their own SQL mode with {@link RenderOptions#storedSqlModes()}.
  *
  * <p>{@link RenderOptions#stripAutoIncrement()} leaves the {@code AUTO_INCREMENT=n} option out of every {@code CREATE TABLE}, and
- * {@link RenderOptions#definer()} the {@code DEFINER=…} out of every {@code CREATE VIEW}, so a statement depends only on the schema. A view's
+ * {@link RenderOptions#definer()} decides the {@code DEFINER=…} of every view, routine, trigger and event. A view's
  * select is the one {@code information_schema.VIEWS} stores, which qualifies every table with its schema, where {@code SHOW CREATE VIEW} leaves out the
  * view's own schema. {@link RenderOptions#stripTableOptions()} leaves {@code ENGINE=}, {@code DEFAULT CHARSET=}, {@code COLLATE=} and {@code ROW_FORMAT=}
  * out of every {@code CREATE TABLE}; a {@code DEFAULT CHARSET=} that decides the length of text columns, such as {@code utf16}, stays.
@@ -46,8 +56,8 @@ import org.jspecify.annotations.Nullable;
 public final class MySqlRenderer
 {
 
-    /** The definer of a view, in front of which only the algorithm stands. */
-    private static final Pattern DEFINER = Pattern.compile("^(CREATE(?: ALGORITHM=\\w+)?) DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`");
+    /** What {@code SHOW CREATE EVENT} prints in front of the event's name. */
+    private static final Pattern EVENT = Pattern.compile("CREATE(?: DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`)? EVENT ");
     private static final Set<String> STRIPPED_TABLE_OPTIONS = Set.of("ENGINE", "DEFAULT CHARSET", "COLLATE", "ROW_FORMAT");
 
     private MySqlRenderer()
@@ -75,11 +85,111 @@ public final class MySqlRenderer
         if (options.routines() != CodeMode.NONE) {
             String defaultCollation = commonCollation(model);
             for (Routine routine : model.objects(Routine.class)) {
-                result.add(new ObjectStatement(routine, MySqlRoutineRenderer.render(routine, options.routines(), defaultCollation, options.mysqlProcedurePlaceholderMessage())));
+                result.add(new ObjectStatement(routine, MySqlRoutineRenderer.render(routine, options, defaultCollation)));
             }
         }
-        List<RenderedObject> statements = LoadEdges.withObjectEdges(Dialect.MYSQL, result);
+        for (Trigger trigger : model.objects(Trigger.class)) {
+            result.add(new ObjectStatement(trigger, trigger(trigger, options)));
+        }
+        for (Event event : model.objects(Event.class)) {
+            result.add(new ObjectStatement(event, event(event, options)));
+        }
+        List<RenderedObject> statements = withTriggerOrder(LoadEdges.withObjectEdges(Dialect.MYSQL, result), model.objects(Trigger.class));
         return RenderedFile.join(statements, options.order());
+    }
+
+    /**
+     * A trigger in a {@code DELIMITER} block: its header from the catalog, with its schema and its table's, and its body from {@code SHOW CREATE TRIGGER},
+     * which names neither schema.
+     */
+    private static RenderedObject trigger(Trigger trigger, RenderOptions options)
+    {
+        Trigger.Action action = trigger.action();
+        if (action == null) {
+            throw new SchemaRenderException("The MySQL trigger " + trigger.name() + " has no timing and event in the model, which the renderer writes");
+        }
+        String definition = trigger.definition().replace("\r\n", "\n");
+        String forEachRow = " FOR EACH ROW ";
+        int body = -1;
+        for (String table : List.of(trigger.table().quotedName(), trigger.table().sql())) {
+            int at = definition.indexOf(" " + action.timing() + " " + action.event() + " ON " + table + forEachRow);
+            if (at >= 0) {
+                body = definition.indexOf(forEachRow, at) + forEachRow.length();
+                break;
+            }
+        }
+        if (body < 0) {
+            throw new SchemaRenderException("Not a SHOW CREATE TRIGGER statement of " + trigger.name() + ": " + trigger.definition());
+        }
+        String statement = "CREATE" + MySqlDefiner.clause(trigger.definer(), options) + " TRIGGER " + trigger.name().sql() + " " + action.timing() + " " + action.event()
+            + " ON " + trigger.table().sql() + forEachRow + definition.substring(body);
+        String block = MySqlRoutineRenderer.inSqlMode(MySqlRoutineRenderer.block(statement), options.storedSqlModes() ? Objects.requireNonNullElse(trigger.sqlMode(), "") : null,
+            null);
+        return new RenderedObject(StatementKind.TRIGGER, trigger.table().schema(), trigger.table().name(), trigger.name().name(), List.of(), block, List.of());
+    }
+
+    /**
+     * An event in a {@code DELIMITER} block: its {@code SHOW CREATE EVENT} with its schema added to its name, and its definer as the options say. With
+     * {@link RenderOptions#storedSqlModes()}, it is created in its time zone, in which the times of its schedule are.
+     */
+    private static RenderedObject event(Event event, RenderOptions options)
+    {
+        String definition = event.definition().replace("\r\n", "\n");
+        Matcher matcher = EVENT.matcher(definition);
+        if (!matcher.lookingAt() || !definition.startsWith(event.name().quotedName() + " ", matcher.end())) {
+            throw new SchemaRenderException("Not a SHOW CREATE EVENT statement of " + event.name() + ": " + event.definition());
+        }
+        String rest = definition.substring(matcher.end() + event.name().quotedName().length());
+        String comment = event.comment();
+        int commentAt = comment == null ? -1 : rest.indexOf(" COMMENT '");
+        if (commentAt >= 0 && options.storedSqlModes()) {
+            // SHOW CREATE EVENT writes the comment with backslash escapes, also of an event whose SQL mode has none, in which the file creates it.
+            MySqlLexer lexer = new MySqlLexer(rest.substring(commentAt + " COMMENT ".length()));
+            lexer.string();
+            int end = commentAt + " COMMENT ".length() + lexer.offset();
+            rest = rest.substring(0, commentAt) + " COMMENT " + MySqlQuoting.quoteString(Objects.requireNonNull(comment), MySqlRoutineRenderer.backslashEscapes(event.sqlMode()))
+                + rest.substring(end);
+        }
+        String statement = "CREATE" + MySqlDefiner.clause(event.definer(), options) + " EVENT " + event.name().sql() + rest;
+        String block = MySqlRoutineRenderer.inSqlMode(MySqlRoutineRenderer.block(statement), options.storedSqlModes() ? event.sqlMode() : null,
+            options.storedSqlModes() ? event.timeZone() : null);
+        return RenderedObject.of(ObjectKind.EVENT, event.name().schema(), event.name().name(), block);
+    }
+
+    /**
+     * The statements with an edge from each trigger to the one that fires before it on its table, timing and event, so a file creates them in the order in
+     * which they fire, which is the order of their creation. {@link org.framefork.schema.dump.RenderOrder#CANONICAL} goes by name instead.
+     */
+    private static List<RenderedObject> withTriggerOrder(List<RenderedObject> statements, List<Trigger> triggers)
+    {
+        Map<List<Object>, List<Trigger>> byFiring = new HashMap<>();
+        for (Trigger trigger : triggers) {
+            Trigger.Action action = trigger.action();
+            if (action != null) {
+                byFiring.computeIfAbsent(List.of(trigger.table(), action.timing(), action.event()), ignored -> new ArrayList<>()).add(trigger);
+            }
+        }
+        Map<RenderedObject.Id, RenderedObject.Id> previous = new HashMap<>();
+        for (List<Trigger> firing : byFiring.values()) {
+            firing.sort(Comparator.comparingInt(trigger -> Objects.requireNonNull(trigger.action()).order()));
+            for (int i = 1; i < firing.size(); i++) {
+                previous.put(triggerId(firing.get(i)), triggerId(firing.get(i - 1)));
+            }
+        }
+        return statements.stream().map(statement -> {
+            RenderedObject.Id before = previous.get(statement.id());
+            if (before == null) {
+                return statement;
+            }
+            List<RenderedObject.Edge> edges = new ArrayList<>(statement.dependsOn());
+            edges.add(new RenderedObject.Edge(before, Reference.Reason.TRIGGER_ORDER));
+            return statement.withDependsOn(edges);
+        }).toList();
+    }
+
+    private static RenderedObject.Id triggerId(Trigger trigger)
+    {
+        return new RenderedObject.Id(StatementKind.TRIGGER, trigger.table().schema(), trigger.table().name(), trigger.name().name());
     }
 
     private static RenderedObject table(Table table, RenderOptions options)
@@ -102,7 +212,7 @@ public final class MySqlRenderer
                 + ", which the view mode full dumps. Grant the user the SHOW VIEW privilege, or use the view mode signatures");
         }
         String withDefinition = withViewDefinition(showCreate, definition);
-        String statement = qualify(options.definer() == DefinerMode.STRIP ? withoutDefiner(withDefinition) : withDefinition, view.name(), true);
+        String statement = qualify(MySqlDefiner.in(withDefinition, options), view.name(), true);
         List<String> header = options.columnAnnotations().test(view) ? columnAnnotations(view) : List.of();
         return RenderedObject.view(view.name().schema(), view.name().name(), header, statement);
     }
@@ -201,7 +311,7 @@ public final class MySqlRenderer
     /** The {@code CREATE VIEW} without its {@code DEFINER=}, which depends on who created the view. */
     static String withoutDefiner(String createView)
     {
-        return DEFINER.matcher(createView).replaceFirst("$1");
+        return MySqlDefiner.without(createView);
     }
 
     /** The {@code SHOW CREATE VIEW} statement with its select replaced by {@code definition}. */

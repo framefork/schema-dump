@@ -78,6 +78,8 @@ On PostgreSQL, the kinds `EXTENSION`, `FOREIGN_DATA_WRAPPER`, `FOREIGN_SERVER`, 
 that the patterns select, and the foreign servers that their foreign tables use with the wrappers of those servers. The patterns match an extension by `schema.extension`. The loader leaves
 out `plpgsql`, the servers and wrappers that an extension creates, and the user mappings.
 
+On MySQL, the kind `TRIGGER` selects the triggers of the tables that the patterns select, and the kind `EVENT` the events, which the patterns match by `schema.event`.
+
 A dependency is an object that a selected object needs, while the options do not select it. On PostgreSQL these are the tables, views and composite types whose rows a selected function returns, and
 the domains of the loaded columns and domains. A MySQL model has no dependencies between objects. With `FUNCTION` or `PROCEDURE` but without `SCHEMA` in the kinds, the MySQL loader still reads the
 schemas as dependencies, because the routines take their default collation from them.
@@ -94,7 +96,8 @@ schemas as dependencies, because the routines take their default collation from 
 | `dependencies` | `RENDER` | `RENDER` writes the dependency objects with only what the objects that need them use. `SKIP` leaves them out. `FAIL` stops and names each with the objects that need it. |
 | `stripAutoIncrement` | on | MySQL: leaves the `AUTO_INCREMENT=` counter out of every `CREATE TABLE`. |
 | `stripTableOptions` | off | MySQL: leaves `ENGINE=`, `DEFAULT CHARSET=`, `COLLATE=` and `ROW_FORMAT=` out. A `DEFAULT CHARSET=` that decides the length of text columns stays. |
-| `definer` | `KEEP` | MySQL: `STRIP` leaves the `DEFINER=` out of every `CREATE VIEW`. Routines never name their definer. |
+| `definer` | `KEEP` | MySQL: the `DEFINER=` of every view, routine, trigger and event. `KEEP` writes the database's, `STRIP` leaves it out, and `definer(REWRITE, "user@host")` writes that account. |
+| `storedSqlModes` | on | MySQL: every routine, trigger and event is created in the SQL mode it was created with, and an event also in its time zone. See below. |
 | `mysqlProcedurePlaceholderMessage` | `body not dumped` | MySQL: the message that a procedure placeholder signals. |
 | `fullAggregates` | on | PostgreSQL: every option of `CREATE AGGREGATE`, such as `FINALFUNC_EXTRA` or `HYPOTHETICAL`. Off, only the state function and type, the final function and the initial state. |
 | `viewOptions` | on | PostgreSQL: the options of views, such as `security_barrier`, and with the view mode `FULL` their `WITH CHECK OPTION`. |
@@ -143,6 +146,7 @@ RenderOptions.builder()
     .annotations(true)
     .columnAnnotations(true)
     .definer(DefinerMode.STRIP)
+    .storedSqlModes(false)
     .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure")
     .build();
 ```
@@ -183,6 +187,8 @@ MySQL needs these privileges:
 - `EXECUTE` on the schemas, to see their routines. Without it the model has no routines, and the load does not fail.
 - `SHOW VIEW`, to read the select of a view.
 - The global `SHOW_ROUTINE`, to read the body of a routine that the user did not create.
+- `TRIGGER` on the tables, to see their triggers, and `EVENT` on the schemas, to see their events. MySQL shows a user without them none of these, and says nothing. The loader logs a warning
+  through `System.Logger` when it cannot confirm them on a schema, at the global or the schema level, and loads what MySQL shows.
 
 Without `SHOW VIEW` or `SHOW_ROUTINE`, the load fails by default. With `unreadableDefinitions(SIGNATURES)`, the model holds such an object with its signature only. You can also leave out the views and
 routines with the `kinds` option.
@@ -196,10 +202,11 @@ The file holds one statement per object, qualified by its schema, with a blank l
 
 - `LOAD`, the default, puts every object after its schema and after the objects of the file that it needs along the model's edges (`dependsOn`). Foreign keys and the ownership of a sequence
   do not delay an object, so tables that reference each other are no cycle. Where the edges leave a choice, the objects come by kind (schemas, extensions, foreign-data wrappers, foreign
-  servers, sequences, types, domains, tables, functions, procedures, views, materialized views, triggers, rules, policies, grants), then by schema, then by table for triggers and rules, then by name. Sequences
-  come before types, because PostgreSQL refuses a sequence with the name of a type in its schema. When objects need each other in a cycle, the renderer fails and names the cycle.
+  servers, sequences, types, domains, tables, functions, procedures, views, materialized views, triggers, rules, events, policies, grants), then by schema, then by table for triggers and
+  rules, then by name. A MySQL trigger also waits for the one that fires before it on its table, timing and event. Sequences come before types, because PostgreSQL refuses a sequence with
+  the name of a type in its schema. When objects need each other in a cycle, the renderer fails and names the cycle.
 - `CANONICAL` goes by kind (schemas, types, domains, sequences, tables, functions, procedures, views, materialized views, extensions, foreign-data wrappers, foreign servers, triggers,
-  rules), then by schema, then by table for triggers and rules, then by name, whatever the edges say. An object's place depends only on its own kind and name, which keeps diffs between two
+  rules, events), then by schema, then by table for triggers and rules, then by name, whatever the edges say. An object's place depends only on its own kind and name, which keeps diffs between two
   dumps small.
 
 Names compare by Unicode code point, so the order depends on no database collation.
@@ -227,8 +234,24 @@ The placeholders stand for code when the view or routine mode is `SIGNATURES`:
 - A PostgreSQL function or procedure raises `body not dumped` in PL/pgSQL. A signature that PL/pgSQL refuses gets the internal function `any_in`, which fails whatever it is called with. Loading it
   takes a superuser.
 
-With the routine mode `FULL`, a MySQL routine stands in a `DELIMITER` block. A PostgreSQL routine body that the database keeps parsed, such as `BEGIN ATOMIC … END`, stands between `/*$body$*/`
-comments, so a reader finds its end without parsing it.
+With the routine mode `FULL`, a MySQL routine stands in a `DELIMITER` block for the `mysql` client, and so does every trigger and event. With `storedSqlModes`, the block sets the
+object's own SQL mode before its statement and the session's back after it; an event's also sets its time zone, in which the times of its schedule are:
+
+```sql
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES';
+DELIMITER ;;
+CREATE DEFINER=`root`@`%` PROCEDURE `app`.`ansi`(…)
+…
+;;
+DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
+```
+
+A MySQL trigger's header comes from `information_schema.TRIGGERS`, with the schema of the trigger and of its table, and its body from `SHOW CREATE TRIGGER`. In the `LOAD` order, the
+triggers of a table, timing and event come in the order in which they fire, which MySQL takes from the order of their creation.
+
+A PostgreSQL routine body that the database keeps parsed, such as `BEGIN ATOMIC … END`, stands between `/*$body$*/` comments, so a reader finds its end without parsing it.
 
 A reader finds the annotations and placeholders with the classes of `org.framefork.schema.dump.format`: `Annotations`, `ColumnAnnotation`, `MySqlViewPlaceholder`, `MySqlRoutinePlaceholder`,
 `PostgresViewPlaceholder`, `PostgresRoutinePlaceholder` and `PostgresBodyQuote`.
@@ -254,13 +277,15 @@ complete.
 - PostgreSQL prints the select of a view of bare `VALUES` as `FROM (VALUES …) "*VALUES*"`, and prints it as `FROM ( VALUES …)` once that select is loaded again. A file with such a view
   loads, and the database it loads into renders it with that one difference, the same meaning. From there on it renders the same however often it is loaded again.
 - PostgreSQL: the options of a foreign table's columns are not dumped; the options of the foreign table itself are.
-- The file holds no events, user mappings, event triggers, publications or statistics objects, and no roles: the `owners`, `grants` and `rowLevelSecurity` options need the roles to exist
+- The file holds no user mappings, event triggers, publications or statistics objects, and no roles: the `owners`, `grants` and `rowLevelSecurity` options need the roles to exist
   where it loads. It holds no default privileges (`ALTER DEFAULT PRIVILEGES`) and no privileges on the database itself or on the objects outside the loaded schemas, apart from the foreign
   servers and wrappers. It never holds the objects that an extension
   creates, unless the `extensionObjects` load option reads them, and then they clash with the extension's own `CREATE EXTENSION`. It holds no objects outside the loaded schemas, apart from
   the dependencies and the foreign servers and wrappers that the foreign tables use.
-- A MySQL routine loads as it did only in the SQL mode it was created with, and the file does not state that mode. With the routine mode `FULL`, the renderer fails on a MySQL routine that is not
-  written in SQL, such as one in JavaScript.
+- A MySQL routine, trigger or event loads as it did only in the SQL mode it was created with, which the file states only with `storedSqlModes`. With the routine mode `FULL`, the renderer fails
+  on a MySQL routine that is not written in SQL, such as one in JavaScript.
+- In the `CANONICAL` order, the MySQL triggers of a table, timing and event come by name, so a file in that order creates them in another order than they fire when their names differ in it.
+- A MySQL event that a file creates runs where the event scheduler is on. The file keeps its schedule, and its status, `ENABLE` or `DISABLE`.
 - A MySQL view's select is the one `information_schema.VIEWS` stores. It names a function of the view's own schema without the schema, so the view loads only when that schema is the current database.
 - On MySQL, the file leaves out `WITH CHECK OPTION` on views.
 

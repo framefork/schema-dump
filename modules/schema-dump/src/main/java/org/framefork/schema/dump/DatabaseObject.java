@@ -8,7 +8,7 @@ import org.jspecify.annotations.Nullable;
  * of it.
  */
 public sealed interface DatabaseObject permits Schema, EnumType, CompositeType, RangeType, Domain, Sequence, Table, View, Routine, Extension, ForeignDataWrapper,
-    ForeignServer, Trigger, Rule
+    ForeignServer, Trigger, Rule, Event
 {
 
     /** The object's schema and name. */

@@ -14,3 +14,22 @@ CREATE TABLE `extras`.`orders` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='one row per order';
 
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `extras`.`expensive` AS select `app`.`order_items`.`id` AS `id`,`app`.`order_items`.`total` AS `total` from `app`.`order_items` where (`app`.`order_items`.`total` > 10);
+
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+DELIMITER ;;
+CREATE DEFINER=`root`@`%` TRIGGER `extras`.`orders_bi` BEFORE INSERT ON `extras`.`orders` FOR EACH ROW BEGIN SET NEW.note = coalesce(NEW.note, 'n;a'); SET NEW.express = 0; END
+;;
+DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
+
+SET @saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
+SET @saved_time_zone = @@SESSION.time_zone;
+SET SESSION time_zone = 'SYSTEM';
+DELIMITER ;;
+CREATE DEFINER=`root`@`%` EVENT `extras`.`purge` ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE DO BEGIN UPDATE `extras`.`orders` SET note = 'a;'; END
+;;
+DELIMITER ;
+SET SESSION sql_mode = @saved_sql_mode;
+SET SESSION time_zone = @saved_time_zone;

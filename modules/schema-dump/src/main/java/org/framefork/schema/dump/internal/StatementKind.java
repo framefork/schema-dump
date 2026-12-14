@@ -31,6 +31,7 @@ public enum StatementKind
 
     /** A rule, which belongs to its table or view. */
     RULE,
+    EVENT,
 
     /** A constraint added to its table after the table, such as one that is {@code NOT VALID}, or a unique constraint that duplicates another one. */
     CONSTRAINT,
@@ -57,10 +58,10 @@ public enum StatementKind
      * The order that {@link org.framefork.schema.dump.RenderOrder#LOAD} prefers where the edges leave a choice: schemas, then the extensions, wrappers and
      * servers that objects of any kind use, sequences before types, as PostgreSQL refuses a sequence whose name a type of its schema already has, while the
      * type loads after the sequence; then types, domains, tables, the statements that go after the tables, routines and views, and at the end triggers,
-     * rules and grants.
+     * rules, events, policies and grants.
      */
     static final List<StatementKind> LOAD = List.of(SCHEMA, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, SEQUENCE, TYPE, DOMAIN, TABLE, CONSTRAINT, INDEX,
-        FOREIGN_KEY, SEQUENCE_OWNER, SEQUENCE_VALUE, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, TRIGGER, RULE, POLICY, GRANT);
+        FOREIGN_KEY, SEQUENCE_OWNER, SEQUENCE_VALUE, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, TRIGGER, RULE, EVENT, POLICY, GRANT);
 
     /** The kind of the statement of a model object. */
     public static StatementKind of(ObjectKind kind)
@@ -80,6 +81,7 @@ public enum StatementKind
             case FOREIGN_SERVER -> FOREIGN_SERVER;
             case TRIGGER -> TRIGGER;
             case RULE -> RULE;
+            case EVENT -> EVENT;
         };
     }
 
@@ -87,7 +89,7 @@ public enum StatementKind
     public boolean ownedByAnother()
     {
         return switch (this) {
-            case SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER -> false;
+            case SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, EVENT -> false;
             case TRIGGER, RULE, CONSTRAINT, FOREIGN_KEY, SEQUENCE_OWNER, INDEX, SEQUENCE_VALUE, POLICY, GRANT -> true;
         };
     }

@@ -46,11 +46,11 @@ class RenderedFileTest
 
         assertThat(ObjectKind.values()).containsExactly(ObjectKind.SCHEMA, ObjectKind.TYPE, ObjectKind.DOMAIN, ObjectKind.SEQUENCE, ObjectKind.TABLE, ObjectKind.FUNCTION,
             ObjectKind.PROCEDURE, ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW, ObjectKind.EXTENSION, ObjectKind.FOREIGN_DATA_WRAPPER, ObjectKind.FOREIGN_SERVER,
-            ObjectKind.TRIGGER, ObjectKind.RULE);
+            ObjectKind.TRIGGER, ObjectKind.RULE, ObjectKind.EVENT);
         assertThat(RenderedFile.sorted(objects, RenderOrder.CANONICAL)).extracting(RenderedObject::name).containsExactlyElementsOf(names(StatementKind.SCHEMA,
             StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.SEQUENCE, StatementKind.TABLE, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW,
             StatementKind.MATERIALIZED_VIEW, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER, StatementKind.TRIGGER,
-            StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.INDEX, StatementKind.SEQUENCE_VALUE, StatementKind.POLICY,
+            StatementKind.RULE, StatementKind.EVENT, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.INDEX, StatementKind.SEQUENCE_VALUE, StatementKind.POLICY,
             StatementKind.GRANT));
     }
 
@@ -193,7 +193,7 @@ class RenderedFileTest
         List<String> expected = new ArrayList<>(names(StatementKind.SCHEMA, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER,
             StatementKind.SEQUENCE, StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.TABLE, StatementKind.CONSTRAINT, StatementKind.INDEX, StatementKind.FOREIGN_KEY,
             StatementKind.SEQUENCE_OWNER, StatementKind.SEQUENCE_VALUE, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW, StatementKind.MATERIALIZED_VIEW, StatementKind.TRIGGER,
-            StatementKind.RULE, StatementKind.POLICY, StatementKind.GRANT).stream().map(name -> "app." + name).toList());
+            StatementKind.RULE, StatementKind.EVENT, StatementKind.POLICY, StatementKind.GRANT).stream().map(name -> "app." + name).toList());
         expected.add(expected.indexOf("app.b_table") + 1, "other.a_table");
         Random random = new Random(11);
         for (int i = 0; i < 10; i++) {

@@ -45,4 +45,7 @@ public enum ObjectKind
 
     /** A PostgreSQL rule on a table or view. */
     RULE,
+
+    /** A MySQL event: a statement that the event scheduler runs on a schedule. */
+    EVENT,
 }
