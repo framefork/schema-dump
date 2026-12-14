@@ -1,22 +1,10 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
-
-CREATE TABLE app.child (
-  id integer NOT NULL,
-  name text,
-  customer_id integer,
-  extra integer,
-  CONSTRAINT parent_name CHECK ((name <> ''::text))
-) INHERITS (app.parent);
-
-CREATE TABLE app.child_of_two (
-  id integer NOT NULL,
-  name text,
-  customer_id integer,
-  z integer,
-  CONSTRAINT parent_name CHECK ((name <> ''::text))
-) INHERITS (app.parent, app.other_parent);
 
 CREATE TABLE app.customer (
   id integer NOT NULL,
@@ -30,7 +18,6 @@ CREATE TABLE app.event (
   size integer,
   CONSTRAINT event_pkey PRIMARY KEY (id, day),
   CONSTRAINT event_day_size_id_key UNIQUE (day, size, id),
-  CONSTRAINT event_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id),
   CONSTRAINT event_size CHECK ((size > 0))
 ) PARTITION BY RANGE (day);
 CREATE INDEX event_size_index ON ONLY app.event USING btree (size);
@@ -42,7 +29,6 @@ CREATE TABLE app.event_2024 (
   size integer,
   CONSTRAINT event_2024_pkey PRIMARY KEY (id, day),
   CONSTRAINT event_2024_day_size_id_key UNIQUE (day, size, id),
-  CONSTRAINT event_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id),
   CONSTRAINT event_size CHECK ((size > 0))
 );
 CREATE INDEX event_2024_size_idx ON app.event_2024 USING btree (size);
@@ -56,7 +42,6 @@ CREATE TABLE app.event_2025 (
   size integer,
   CONSTRAINT event_2025_pkey PRIMARY KEY (id, day),
   CONSTRAINT event_2025_day_size_id_key UNIQUE (day, size, id),
-  CONSTRAINT event_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id),
   CONSTRAINT event_size CHECK ((size > 0))
 ) PARTITION BY LIST (id);
 CREATE INDEX event_2025_size_idx ON ONLY app.event_2025 USING btree (size);
@@ -69,7 +54,6 @@ CREATE TABLE app.event_2025_1 (
   size integer,
   CONSTRAINT event_2025_1_pkey PRIMARY KEY (id, day),
   CONSTRAINT event_2025_1_day_size_id_key UNIQUE (day, size, id),
-  CONSTRAINT event_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id),
   CONSTRAINT event_size CHECK ((size > 0))
 );
 CREATE INDEX event_2025_1_size_idx ON app.event_2025_1 USING btree (size);
@@ -79,30 +63,26 @@ CREATE TABLE app.event_note (
   id integer NOT NULL,
   event_id integer,
   event_day date,
-  CONSTRAINT event_note_pkey PRIMARY KEY (id),
-  CONSTRAINT event_note_event FOREIGN KEY (event_id, event_day) REFERENCES app.event(id, day) ON DELETE CASCADE
+  CONSTRAINT event_note_pkey PRIMARY KEY (id)
 );
 
 CREATE TABLE app.event_part (
   id integer,
   event_id integer,
-  event_day date,
-  CONSTRAINT event_part_event FOREIGN KEY (event_id, event_day) REFERENCES app.event(id, day)
+  event_day date
 ) PARTITION BY HASH (id);
 
 CREATE TABLE app.event_part_0 (
   id integer,
   event_id integer,
-  event_day date,
-  CONSTRAINT event_part_event FOREIGN KEY (event_id, event_day) REFERENCES app.event(id, day)
+  event_day date
 );
 ALTER TABLE ONLY app.event_part ATTACH PARTITION app.event_part_0 FOR VALUES WITH (modulus 2, remainder 0);
 
 CREATE TABLE app.event_part_1 (
   id integer,
   event_id integer,
-  event_day date,
-  CONSTRAINT event_part_event FOREIGN KEY (event_id, event_day) REFERENCES app.event(id, day)
+  event_day date
 );
 ALTER TABLE ONLY app.event_part ATTACH PARTITION app.event_part_1 FOR VALUES WITH (modulus 2, remainder 1);
 
@@ -126,16 +106,16 @@ CREATE TABLE app.parent (
   name text,
   customer_id integer,
   CONSTRAINT parent_pkey PRIMARY KEY (id),
-  CONSTRAINT parent_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES app.customer(id),
   CONSTRAINT parent_name CHECK ((name <> ''::text))
 );
 
-CREATE TABLE app_reporting.child (
-  id integer NOT NULL,
-  name text,
-  customer_id integer,
-  CONSTRAINT parent_name CHECK ((name <> ''::text))
+CREATE TABLE app.child (
+  extra integer
 ) INHERITS (app.parent);
+
+CREATE TABLE app.child_of_two () INHERITS (app.parent, app.other_parent);
+
+CREATE TABLE app_reporting.child () INHERITS (app.parent);
 
 CREATE TABLE app_reporting.event_rest (
   id integer NOT NULL,
@@ -144,8 +124,15 @@ CREATE TABLE app_reporting.event_rest (
   size integer,
   CONSTRAINT event_rest_pkey PRIMARY KEY (id, day),
   CONSTRAINT event_rest_day_size_id_key UNIQUE (day, size, id),
-  CONSTRAINT event_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id),
   CONSTRAINT event_size CHECK ((size > 0))
 );
 CREATE INDEX event_rest_size_idx ON app_reporting.event_rest USING btree (size);
 ALTER TABLE ONLY app.event ATTACH PARTITION app_reporting.event_rest DEFAULT;
+
+ALTER TABLE app.event ADD CONSTRAINT event_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id);
+
+ALTER TABLE app.event_note ADD CONSTRAINT event_note_event FOREIGN KEY (event_id, event_day) REFERENCES app.event(id, day) ON DELETE CASCADE;
+
+ALTER TABLE app.event_part ADD CONSTRAINT event_part_event FOREIGN KEY (event_id, event_day) REFERENCES app.event(id, day);
+
+ALTER TABLE app.parent ADD CONSTRAINT parent_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES app.customer(id);

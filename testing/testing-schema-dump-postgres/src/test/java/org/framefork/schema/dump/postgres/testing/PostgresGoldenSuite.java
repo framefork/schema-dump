@@ -8,6 +8,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -18,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.DatabaseObject;
@@ -40,6 +43,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.TestInstance;
+import org.testcontainers.containers.Container;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -67,14 +71,18 @@ abstract class PostgresGoldenSuite
 
     private PostgreSQLContainer container;
 
+    /** An empty server of the same image, into which the round trip loads the rendered files, a database per fixture. */
+    private PostgreSQLContainer target;
+
     /** The image to test, pinned to a patch version. */
     abstract String image();
 
     /** The names of the fixture files, in the order they load. {@code overloads} loads last, as it takes the OIDs of the cluster up to 100000. */
     List<String> fixtures()
     {
-        return List.of("columns", "constraints", "extension-names", "extensions", "foreign-key-cycle", "indexes", "names", "partitions", "routine-comments", "routines", "rules",
-            "search-path", "search-path-routines", "sequence-values", "sequences", "shipped-extension", "triggers", "types", "views");
+        return List.of("columns", "constraints", "extension-names", "extensions", "foreign-key-cycle", "indexes", "inheritance-changes", "matview-index-functions", "names",
+            "partition-functions", "partition-identity", "partition-row-functions", "partition-trigger-states", "partitions", "routine-comments", "routines",
+            "row-type-functions", "rules", "search-path", "search-path-routines", "sequence-values", "sequences", "shipped-extension", "triggers", "types", "views");
     }
 
     /**
@@ -165,23 +173,33 @@ abstract class PostgresGoldenSuite
     static RenderOptions.Builder jooqProfile()
     {
         return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
-            .foreignServerOptions(false).extensionVersions(false);
+            .foreignServerOptions(false).extensionVersions(false).sessionPreamble(false).separateConstraints(false).inheritedColumns(true).foreignTableOptions(false)
+            .systemObjects(true);
     }
 
     @BeforeAll
     void startTheDatabaseWithTheFixtures() throws Exception
     {
-        container = new PostgreSQLContainer(DockerImageName.parse(image()).asCompatibleSubstituteFor("postgres"));
-        container.setWaitStrategy(Wait.forSuccessfulCommand("pg_isready --host=127.0.0.1"));
-        container.withTmpFs(Map.of("/var/lib/postgresql", "rw"));
-        container.withLabel("purpose", "schema-dump-golden-test");
-        for (String file : List.of("tiny.control", "tiny--1.0.sql")) {
-            container.withCopyToContainer(Transferable.of(resource("/extension/" + file)), "/usr/share/postgresql/" + image().replaceFirst("postgres:(\\d+).*", "$1") + "/extension/" + file);
-        }
+        container = server();
+        target = server();
         container.start();
+        target.start();
         for (String fixture : allFixtures()) {
             load(fixture, sql(fixture));
         }
+    }
+
+    /** A server of the image with the extension {@code tiny} installed, not started. */
+    private PostgreSQLContainer server() throws IOException
+    {
+        PostgreSQLContainer server = new PostgreSQLContainer(DockerImageName.parse(image()).asCompatibleSubstituteFor("postgres"));
+        server.setWaitStrategy(Wait.forSuccessfulCommand("pg_isready --host=127.0.0.1"));
+        server.withTmpFs(Map.of("/var/lib/postgresql", "rw"));
+        server.withLabel("purpose", "schema-dump-golden-test");
+        for (String file : List.of("tiny.control", "tiny--1.0.sql")) {
+            server.withCopyToContainer(Transferable.of(resource("/extension/" + file)), "/usr/share/postgresql/" + image().replaceFirst("postgres:(\\d+).*", "$1") + "/extension/" + file);
+        }
+        return server;
     }
 
     @AfterAll
@@ -190,6 +208,163 @@ abstract class PostgresGoldenSuite
         if (container != null) {
             container.stop();
         }
+        if (target != null) {
+            target.stop();
+        }
+    }
+
+    /**
+     * The fixtures whose file renders differently once loaded into another database, while it means the same, each with the reason. Such a file still has
+     * to apply without an error, and its render after the load has to be a fixed point: loaded once more, it renders the same.
+     */
+    private static final Map<String, String> RELOAD_CHANGES_THE_TEXT = Map.of(
+        "views", "PostgreSQL prints the select of a view of bare VALUES as FROM (VALUES …) \"*VALUES*\", which it prints as FROM ( VALUES …) once loaded again");
+
+    /**
+     * Every fixture, with every schema of its database, rendered with the default options, loads with {@code psql} into an empty database of the same
+     * image, and that database renders the same file. A second render of the fixture gives the same file too. A fixture of
+     * {@link #RELOAD_CHANGES_THE_TEXT} loads, and the render of its loaded database loads into another one and renders the same.
+     */
+    @TestFactory
+    Stream<DynamicTest> everyFixtureLoadsIntoAnEmptyDatabaseAndRendersTheSameFile()
+    {
+        return allFixtures().stream().map(fixture -> DynamicTest.dynamicTest(fixture, () -> {
+            String rendered;
+            String again;
+            LoadOptions load;
+            try (Connection connection = connection(fixture)) {
+                load = LoadOptions.builder().schemas(userSchemas(connection)).build();
+                rendered = SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+                again = SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+            }
+            assertThat(rendered).as("the render of " + fixture).isNotBlank();
+            assertThat(again).as("a second render of " + fixture).isEqualTo(rendered);
+
+            String reloaded = applyAndRender(fixture, rendered, load);
+            List<String> sourceCatalog;
+            List<String> targetCatalog;
+            try (Connection source = connection(fixture); Connection loaded = targetConnection(fixture)) {
+                sourceCatalog = catalog(source, load.schemas());
+                targetCatalog = catalog(loaded, load.schemas());
+            }
+            // The comparison holds facts of every kind that the file states, so it does not pass on two empty lists.
+            for (Map.Entry<String, List<String>> kind : Map.of("column ", List.of("CREATE TABLE ", "CREATE VIEW ", "CREATE MATERIALIZED VIEW "),
+                "constraint ", List.of("CONSTRAINT "), "index ", List.of("CREATE INDEX ", "CREATE UNIQUE INDEX ", "PRIMARY KEY", "UNIQUE")).entrySet()) {
+                if (kind.getValue().stream().anyMatch(rendered::contains)) {
+                    assertThat(sourceCatalog).as("the " + kind.getKey() + "facts of " + fixture).anyMatch(line -> line.startsWith(kind.getKey()));
+                }
+            }
+            assertThat(targetCatalog).as("the catalog of the loaded " + fixture).isEqualTo(sourceCatalog);
+            assertThat(reloaded).as("the render of the loaded " + fixture).isNotBlank();
+            if (RELOAD_CHANGES_THE_TEXT.containsKey(fixture)) {
+                // The exception stays as narrow as its reason: the file differs, and only on the lines it names.
+                List<String> before = rendered.lines().toList();
+                List<String> after = reloaded.lines().toList();
+                assertThat(after).as("the lines of the loaded " + fixture).hasSameSizeAs(before);
+                List<Integer> differing = IntStream.range(0, before.size()).filter(i -> !before.get(i).equals(after.get(i))).boxed().toList();
+                assertThat(differing).as("the lines that differ in the loaded " + fixture).isNotEmpty()
+                    .allSatisfy(i -> assertThat(before.get(i)).contains("VALUES"));
+                assertThat(applyAndRender(fixture + "-again", reloaded, load)).as("the render of " + fixture + " loaded twice, as " + RELOAD_CHANGES_THE_TEXT.get(fixture))
+                    .isEqualTo(reloaded);
+            } else {
+                assertThat(reloaded).as("the render of the loaded " + fixture).isEqualTo(rendered);
+            }
+        }));
+    }
+
+    /** Applies the file with {@code psql} to a new database of the target server, and renders that database. */
+    private String applyAndRender(String database, String file, LoadOptions load) throws Exception
+    {
+        try (Connection connection = DriverManager.getConnection(target.getJdbcUrl(), target.getUsername(), target.getPassword());
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE DATABASE \"" + database + "\"");
+        }
+        String path = "/tmp/round-trip-" + database + ".sql";
+        target.copyFileToContainer(Transferable.of(file), path);
+        Container.ExecResult applied = target.execInContainer("psql", "--username", target.getUsername(), "--dbname", database, "--no-psqlrc", "--quiet",
+            "--set", "ON_ERROR_STOP=1", "--file", path);
+        assertThat(applied.getExitCode()).as("psql of " + database + ":\n" + applied.getStderr() + "\n" + applied.getStdout()).isZero();
+        try (Connection connection = targetConnection(database)) {
+            return SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+        }
+    }
+
+    private Connection targetConnection(String database) throws SQLException
+    {
+        return DriverManager.getConnection(target.getJdbcUrl().replace("/" + target.getDatabaseName() + "?", "/" + database + "?"), target.getUsername(), target.getPassword());
+    }
+
+    /**
+     * What the catalog says of the schemas, beyond what a file states, one line per fact, sorted: per column its type, {@code NOT NULL}, default, identity,
+     * generation and whether its table defines it itself; per constraint its definition, whether it is validated and defined locally; per index its
+     * definition, whether it is valid and ready, and the index it is attached to; per trigger and rule its definition and when it fires.
+     */
+    private static List<String> catalog(Connection connection, List<String> schemas) throws SQLException
+    {
+        String sql = """
+            WITH s AS (SELECT unnest(?::text[]) AS nspname)
+            SELECT line FROM (
+                SELECT format('column %s.%s.%s %s notnull=%s default=%s identity=%s generated=%s local=%s', n.nspname, c.relname, a.attname,
+                    format_type(a.atttypid, a.atttypmod), a.attnotnull, coalesce(pg_get_expr(d.adbin, d.adrelid), ''), a.attidentity, a.attgenerated, a.attislocal) AS line
+                FROM pg_attribute a
+                JOIN pg_class c ON c.oid = a.attrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                WHERE n.nspname IN (SELECT nspname FROM s) AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'c') AND a.attnum > 0 AND NOT a.attisdropped
+                UNION ALL
+                SELECT format('constraint %s.%s.%s %s validated=%s local=%s', n.nspname, coalesce(c.relname, t.typname), k.conname, pg_get_constraintdef(k.oid), k.convalidated,
+                    k.conislocal)
+                FROM pg_constraint k
+                JOIN pg_namespace n ON n.oid = k.connamespace
+                LEFT JOIN pg_class c ON c.oid = k.conrelid
+                LEFT JOIN pg_type t ON t.oid = k.contypid
+                WHERE n.nspname IN (SELECT nspname FROM s)
+                UNION ALL
+                SELECT format('index %s.%s %s valid=%s ready=%s parent=%s', n.nspname, x.relname, pg_get_indexdef(i.indexrelid), i.indisvalid, i.indisready, coalesce(p.relname, ''))
+                FROM pg_index i
+                JOIN pg_class x ON x.oid = i.indexrelid
+                JOIN pg_namespace n ON n.oid = x.relnamespace
+                LEFT JOIN pg_inherits h ON h.inhrelid = i.indexrelid
+                LEFT JOIN pg_class p ON p.oid = h.inhparent
+                WHERE n.nspname IN (SELECT nspname FROM s)
+                UNION ALL
+                SELECT format('trigger %s.%s.%s %s enabled=%s', n.nspname, c.relname, g.tgname, pg_get_triggerdef(g.oid), g.tgenabled)
+                FROM pg_trigger g
+                JOIN pg_class c ON c.oid = g.tgrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname IN (SELECT nspname FROM s) AND NOT g.tgisinternal
+                UNION ALL
+                SELECT format('rule %s.%s.%s %s enabled=%s', n.nspname, c.relname, r.rulename, pg_get_ruledef(r.oid), r.ev_enabled)
+                FROM pg_rewrite r
+                JOIN pg_class c ON c.oid = r.ev_class
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname IN (SELECT nspname FROM s) AND r.rulename <> '_RETURN'
+            ) facts
+            ORDER BY line COLLATE "C"
+            """;
+        List<String> lines = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setArray(1, connection.createArrayOf("text", schemas.toArray()));
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    lines.add(rows.getString(1));
+                }
+            }
+        }
+        return lines;
+    }
+
+    /** The schemas of the connection's database, without those of PostgreSQL itself. */
+    private static List<String> userSchemas(Connection connection) throws SQLException
+    {
+        List<String> schemas = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("SELECT nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' ORDER BY nspname")) {
+            while (rows.next()) {
+                schemas.add(rows.getString(1));
+            }
+        }
+        return schemas;
     }
 
     @TestFactory

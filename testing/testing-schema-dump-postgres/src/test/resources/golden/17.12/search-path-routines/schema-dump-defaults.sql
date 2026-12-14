@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS public;
@@ -17,6 +21,8 @@ CREATE TABLE public.thing (
   m public.mood,
   CONSTRAINT thing_pkey PRIMARY KEY (id)
 );
+
+ALTER SEQUENCE public.thing_id_seq OWNED BY public.thing.id;
 
 CREATE FUNCTION app.body(a public.mood, b public.pair, e public.thing) RETURNS public.mood
  LANGUAGE plpgsql

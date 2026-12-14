@@ -1,6 +1,7 @@
 package org.framefork.schema.dump;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * What {@link SchemaLoader} read of a database: the objects the {@link LoadOptions} select, and the ones they need, which carry
@@ -12,9 +13,17 @@ import java.util.List;
  * @param dialect the database it was loaded from
  * @param schemas the schemas it was loaded from, the ones the load options name or else the connection's default ones
  * @param objects the objects, in no particular order; {@link SchemaRenderer} orders what it writes
+ * @param searchPath the {@code search_path} of the PostgreSQL session that loaded it, as {@code SHOW search_path} prints it, which the expressions of the
+ *     model assume; null on MySQL, and for a model that did not come from a database
  */
-public record SchemaModel(Dialect dialect, List<String> schemas, List<DatabaseObject> objects)
+public record SchemaModel(Dialect dialect, List<String> schemas, List<DatabaseObject> objects, @Nullable String searchPath)
 {
+
+    /** A model without a {@code search_path}. */
+    public SchemaModel(Dialect dialect, List<String> schemas, List<DatabaseObject> objects)
+    {
+        this(dialect, schemas, objects, null);
+    }
 
     public SchemaModel
     {

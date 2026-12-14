@@ -103,6 +103,11 @@ schemas as dependencies, because the routines take their default collation from 
 | `notNullConstraints` | on | PostgreSQL 18: the name of a `NOT NULL` constraint, when it is not the one the database would choose, and its `NO INHERIT`. |
 | `foreignServerOptions` | off | PostgreSQL: the options of a foreign server, such as its host, which differ between environments. |
 | `extensionVersions` | off | PostgreSQL: the installed version of an extension. Off, the target creates the version its server offers. |
+| `sessionPreamble` | on | PostgreSQL: the file starts with `SET check_function_bodies = off`, `SET client_min_messages = warning` and the loading session's `search_path`. |
+| `separateConstraints` | on | PostgreSQL: foreign keys, `NOT VALID`, `NOT ENFORCED` and duplicate constraints, and indexes and checks on the table's rows come later. Off may not load. |
+| `inheritedColumns` | off | PostgreSQL: an inheritance child states the columns and constraints it inherits too. Off, it states what it changes on them; a partition states every column, without its identity. |
+| `foreignTableOptions` | on | PostgreSQL: the options of a foreign table, such as `table_name`. The options of its columns are not dumped. |
+| `systemObjects` | off | PostgreSQL: the file holds the dependency objects of `pg_catalog` and `information_schema`, such as `information_schema.cardinal_number`. |
 
 On MySQL, the view mode `SIGNATURES` needs the column annotations above every view, because the placeholder select states no types. The renderer checks each view, so it fails only when the model holds
 at least one view that the `columnAnnotations` option leaves out.
@@ -120,6 +125,11 @@ RenderOptions.builder()
     .notNullConstraints(false)
     .foreignServerOptions(false)
     .extensionVersions(false)
+    .sessionPreamble(false)
+    .separateConstraints(false)
+    .inheritedColumns(true)
+    .foreignTableOptions(false)
+    .systemObjects(true)
     .views(CodeMode.SIGNATURES)
     .routines(CodeMode.SIGNATURES)
     .annotations(true)
@@ -206,10 +216,25 @@ A reader finds the annotations and placeholders with the classes of `org.framefo
 
 ### Limits
 
-The file does not always load into an empty server. These are the known cases:
+The file does not always load into an empty server, and a database that it loads into does not always hold everything the source held. These are the cases known so far; the list is not
+complete.
 
-- The model records few uses as edges: the rows a function returns, and the domains of columns and domains. The `LOAD` order follows only those, and the `CANONICAL` order none. On MySQL, a
-  foreign key to a table that comes later in name order fails unless `FOREIGN_KEY_CHECKS` is off. On PostgreSQL, a partition can come before its parent, and a view before a view it reads.
+- On PostgreSQL, the model records as edges what the catalog's `pg_depend` records, and the `LOAD` order follows them. Two objects that need each other other than through a foreign key, the
+  ownership of a sequence, or an index or check that calls a function, such as a view that calls a function whose signature names the view's rows, make the render fail. The `CANONICAL` order
+  follows no edges.
+- PostgreSQL: an index of a partitioned table that calls a function of the table's rows is created after the partitions are attached, so the indexes of the partitions get the
+  names PostgreSQL chooses.
+- PostgreSQL object kinds that are not dumped, so a file whose objects use them fails to apply: collations, operators, operator classes and families outside extensions, text search
+  configurations and dictionaries, and casts.
+- PostgreSQL facts that are not dumped, so the database a file loads into lacks them without an error: the storage parameters of tables, a column's `STORAGE`, `COMPRESSION` and statistics
+  target, `CLUSTER ON`, `REPLICA IDENTITY`, a range type's `subtype_diff` and other range options, the comments of indexes and constraints, the name of a domain's `NOT NULL` constraint on
+  PostgreSQL 18, and the `WITH NO DATA` of a materialized view.
+- PostgreSQL: with `separateConstraints` off, a file in the `LOAD` order may not load. A foreign key does not order its table after the one it references, so a foreign key to
+  a table that comes later in the file, such as one of another schema or of a cycle, fails.
+- On MySQL, the model records no edges: a foreign key to a table that comes later in name order fails unless `FOREIGN_KEY_CHECKS` is off.
+- PostgreSQL prints the select of a view of bare `VALUES` as `FROM (VALUES …) "*VALUES*"`, and prints it as `FROM ( VALUES …)` once that select is loaded again. A file with such a view
+  loads, and the database it loads into renders it with that one difference, the same meaning. From there on it renders the same however often it is loaded again.
+- PostgreSQL: the options of a foreign table's columns are not dumped; the options of the foreign table itself are.
 - The file holds no events, grants, owners, row-level security policies, user mappings, event triggers, publications or statistics objects. It never holds the objects that an extension
   creates, unless the `extensionObjects` load option reads them, and then they clash with the extension's own `CREATE EXTENSION`. It holds no objects outside the loaded schemas, apart from
   the dependencies and the foreign servers and wrappers that the foreign tables use.

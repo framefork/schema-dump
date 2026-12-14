@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.framefork.schema.dump.CatalogOption;
 import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.Extension;
@@ -15,6 +16,8 @@ import org.framefork.schema.dump.ForeignServer;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
+import org.framefork.schema.dump.ObjectName;
+import org.framefork.schema.dump.Reference;
 
 /** The extensions, foreign-data wrappers and foreign servers' part of {@link PostgresLoader}. */
 final class PostgresForeignLoader
@@ -76,6 +79,33 @@ final class PostgresForeignLoader
         }
         return catalog.inSchemas(EXTENSIONS, schemas, row -> new Extension(PostgresRows.objectName(row, "object"), row.getString("extversion"), row.getString("comment"), false,
             List.of())).stream().filter(extension -> options.selects(extension.name().schema(), extension.name().name())).toList();
+    }
+
+    /** The extensions of the names, of any schema. */
+    private static final String EXTENSIONS_BY_NAME = """
+        SELECT n.nspname AS object_schema, e.extname AS object_name, quote_ident(n.nspname) AS object_quoted_schema, quote_ident(e.extname) AS object_quoted_name,
+            e.extversion, obj_description(e.oid, 'pg_extension') AS comment
+        FROM pg_extension e
+        JOIN pg_namespace n ON n.oid = e.extnamespace
+        WHERE e.extname = ANY (?)
+        ORDER BY e.extname
+        """;
+
+    /**
+     * The extensions that the objects need, along {@link Reference.Reason#EXTENSION_MEMBER} edges, and that are not among them, as dependencies: their
+     * schemas are not loaded ones.
+     */
+    static List<Extension> dependencyExtensions(PostgresCatalog catalog, List<DatabaseObject> objects) throws SQLException
+    {
+        Set<ObjectName> loaded = objects.stream().filter(Extension.class::isInstance).map(DatabaseObject::name).collect(Collectors.toSet());
+        List<String> needed = objects.stream().flatMap(object -> object.dependsOn().stream())
+            .filter(reference -> reference.reason() == Reference.Reason.EXTENSION_MEMBER && reference.kind() == ObjectKind.EXTENSION && !loaded.contains(reference.name()))
+            .map(reference -> reference.name().name()).distinct().sorted().toList();
+        if (needed.isEmpty()) {
+            return List.of();
+        }
+        return catalog.inSchemas(EXTENSIONS_BY_NAME, needed, row -> new Extension(PostgresRows.objectName(row, "object"), row.getString("extversion"), row.getString("comment"),
+            true, List.of()));
     }
 
     /**

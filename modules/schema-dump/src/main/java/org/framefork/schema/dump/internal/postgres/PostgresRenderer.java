@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CatalogOption;
@@ -31,6 +32,7 @@ import org.framefork.schema.dump.EnumType;
 import org.framefork.schema.dump.Extension;
 import org.framefork.schema.dump.ForeignDataWrapper;
 import org.framefork.schema.dump.ForeignServer;
+import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
@@ -93,6 +95,9 @@ public final class PostgresRenderer
     private static final String PLPGSQL_PARAMETER = "record";
     private static final Set<String> PLPGSQL_RESULTS = Set.of("void", "trigger", "event_trigger");
 
+    /** The schemas of what every database has, which the file needs not create. */
+    private static final Set<String> SYSTEM_SCHEMAS = Set.of("pg_catalog", "information_schema");
+
     /**
      * The edges that make the object they point to a dependency object. The other reasons only order the file: the objects they point to are in the file
      * when it holds them anyway.
@@ -117,42 +122,71 @@ public final class PostgresRenderer
         List<DatabaseObject> selected = model.objects().stream()
             .filter(object -> !object.dependency() && !(object instanceof RangeType) && (withViews || !(object instanceof View)) && (withRoutines || !(object instanceof Routine)))
             .toList();
-        Dependencies dependencies = dependencies(model, selected, options.dependencies() == DependencyRenderMode.SKIP);
+        Set<ObjectName> extensions = selected.stream().filter(Extension.class::isInstance).map(DatabaseObject::name).collect(Collectors.toSet());
+        Dependencies dependencies = dependencies(model, selected, options.dependencies() == DependencyRenderMode.SKIP, options.systemObjects(), extensions);
         List<RangeType> ranges = withRoutines ? model.objects(RangeType.class) : List.of();
+        List<Extension> dependencyExtensions = model.objects(Extension.class).stream().filter(Extension::dependency).toList();
         if (options.dependencies() == DependencyRenderMode.FAIL) {
-            failOnDependencies(dependencies, ranges);
+            failOnDependencies(dependencies, ranges, dependencyExtensions);
         }
         boolean withDependencies = options.dependencies() == DependencyRenderMode.RENDER;
 
         Set<ObjectName> selectedRelations = selected.stream().filter(object -> object instanceof Table || object instanceof View).map(DatabaseObject::name).collect(Collectors.toSet());
+        Set<ObjectName> views = model.objects(View.class).stream().map(View::name).collect(Collectors.toSet());
+        // A trigger or rule goes with its table, unless the table is not in the model at all, such as in a file of only the triggers and rules, which loads
+        // after a file of the tables. The options leave out the ones of a table that the model holds and the file does not, such as of a view of the mode none.
+        Set<ObjectName> relations = model.objects().stream().filter(object -> object instanceof Table || object instanceof View).map(DatabaseObject::name)
+            .collect(Collectors.toSet());
+        Predicate<ObjectName> withItsTriggers = table -> selectedRelations.contains(table) || !relations.contains(table);
         Set<Routine> tableRoutines = tableRoutines(selected.stream().filter(Routine.class::isInstance).map(Routine.class::cast).toList());
         List<ObjectStatement> objects = new ArrayList<>();
+        List<Later> later = new ArrayList<>();
+        Map<ObjectName, Table> tables = model.objects(Table.class).stream().collect(Collectors.toMap(Table::name, table -> table, (first, second) -> first));
+        Cycles cycles = new Cycles(model);
         for (DatabaseObject object : selected) {
             switch (object) {
                 case Schema schema -> objects.add(new ObjectStatement(schema, schema(schema)));
                 case EnumType type -> objects.add(new ObjectStatement(type, enumType(type)));
                 case CompositeType type -> objects.add(new ObjectStatement(type, compositeType(type, false)));
-                case Domain domain -> objects.add(new ObjectStatement(domain, domain(domain, false)));
+                case Domain domain -> objects.add(new ObjectStatement(domain, domain(domain, false, options, later)));
                 case Sequence sequence -> {
                     if (selectedRelations.containsAll(sequence.serialColumnTables())) {
-                        objects.add(new ObjectStatement(sequence, sequence(sequence, options)));
+                        RenderedObject statement = sequence(sequence, options);
+                        objects.add(new ObjectStatement(sequence, statement));
+                        Sequence.OwnedBy owner = sequence.ownedBy();
+                        if (options.sequenceOptions() && owner != null && selectedRelations.contains(owner.table())) {
+                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_OWNER, "OWNED BY", "ALTER SEQUENCE " + sequence.name().sql()
+                                + " OWNED BY " + owner.table().sql() + "." + owner.column().sql(), Reference.Reason.OWNED_BY,
+                                List.of(new RenderedObject.Id(ObjectKind.TABLE, owner.table().schema(), owner.table().name())))));
+                        }
                     }
                 }
-                case Table table -> objects.add(new ObjectStatement(table, table(table, options)));
+                case Table table -> {
+                    RelationStatement statement = table(table, options, later, tables, cycles);
+                    objects.add(new ObjectStatement(statement.without(table), statement.statement()));
+                }
                 case Routine routine -> objects.add(new ObjectStatement(routine, routine(routine, tableRoutines.contains(routine), options)));
-                case View view -> objects.add(new ObjectStatement(view, view(view, false, options)));
+                case View view -> {
+                    RelationStatement statement = view(view, false, options, later, cycles);
+                    objects.add(new ObjectStatement(statement.without(view), statement.statement()));
+                }
                 case RangeType range -> throw new IllegalStateException("A range type among the selected objects: " + range.name());
-                case Extension extension -> objects.add(new ObjectStatement(extension, extension(extension, options)));
+                case Extension extension -> objects.add(new ObjectStatement(extension, extension(extension, options, null)));
                 case ForeignDataWrapper wrapper -> objects.add(new ObjectStatement(wrapper, wrapper(wrapper)));
                 case ForeignServer server -> objects.add(new ObjectStatement(server, server(server, options)));
                 case Trigger trigger -> {
-                    if (selectedRelations.contains(trigger.table())) {
-                        objects.add(new ObjectStatement(trigger, trigger(trigger)));
+                    ObjectName root = trigger.clonedFrom();
+                    if (root != null) {
+                        if (withItsTriggers.test(trigger.table()) && withItsTriggers.test(root)) {
+                            later.add(new Later(clonedTriggerState(trigger, root)));
+                        }
+                    } else if (withItsTriggers.test(trigger.table())) {
+                        objects.add(new ObjectStatement(trigger, trigger(trigger, views.contains(trigger.table()))));
                     }
                 }
                 case Rule rule -> {
-                    if (selectedRelations.contains(rule.table())) {
-                        objects.add(new ObjectStatement(rule, rule(rule)));
+                    if (withItsTriggers.test(rule.table())) {
+                        objects.add(new ObjectStatement(rule, rule(rule, views.contains(rule.table()))));
                     }
                 }
             }
@@ -161,16 +195,35 @@ public final class PostgresRenderer
         if (withDependencies) {
             dependencies.objects().values().forEach(object -> objects.add(new ObjectStatement(object, switch (object) {
                 case Table table -> rowTable(table);
-                case View view -> view(view, true, options);
+                case View view -> view(view, true, options, later, cycles).statement();
                 case CompositeType type -> compositeType(type, true);
-                case Domain domain -> domain(domain, true);
+                case Domain domain -> domain(domain, true, options, later);
                 default -> throw new SchemaRenderException("The " + kind(object) + " " + object.name() + " cannot be in the file only as a dependency");
             })));
+            dependencyExtensions.forEach(extension -> objects.add(new ObjectStatement(extension, extension(extension, options, model.schemas()))));
         }
-        List<RenderedObject> statements = LoadEdges.withObjectEdges(Dialect.POSTGRESQL, objects).stream()
+        LoadEdges edges = new LoadEdges(Dialect.POSTGRESQL);
+        objects.forEach(each -> edges.add(each.object(), each.statement()));
+        List<RenderedObject> statements = Stream.concat(objects.stream().map(each -> each.statement().withDependsOn(edges.objectEdges(each.object()))),
+                later.stream().map(each -> each.statement().withDependsOn(Stream.concat(each.statement().dependsOn().stream(), each.references().stream()
+                    .flatMap(reference -> Stream.ofNullable(edges.resolve(reference)).map(id -> new RenderedObject.Edge(id, reference.reason())))).distinct().toList())))
             .map(statement -> options.annotations() ? statement : withoutAnnotations(statement))
             .toList();
-        return RenderedFile.join(statements, options.order());
+        return RenderedFile.join(statements, options.order(), preamble(model, options));
+    }
+
+    /** The session settings that the file starts with, see {@link RenderOptions#sessionPreamble()}. */
+    private static List<String> preamble(SchemaModel model, RenderOptions options)
+    {
+        if (!options.sessionPreamble()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>(List.of("SET check_function_bodies = off", "SET client_min_messages = warning"));
+        String searchPath = model.searchPath();
+        if (searchPath != null) {
+            result.add("SET search_path = " + (searchPath.isBlank() ? "''" : searchPath));
+        }
+        return result;
     }
 
     /** The object without the annotation lines above it, but for the column annotations. */
@@ -182,7 +235,7 @@ public final class PostgresRenderer
     }
 
     /** @throws SchemaRenderException when there are dependency objects, naming each with the objects that need it */
-    private static void failOnDependencies(Dependencies dependencies, List<RangeType> ranges)
+    private static void failOnDependencies(Dependencies dependencies, List<RangeType> ranges, List<Extension> extensions)
     {
         List<String> missing = new ArrayList<>();
         dependencies.objects().forEach((key, object) -> {
@@ -191,6 +244,8 @@ public final class PostgresRenderer
         });
         ranges.stream().filter(RangeType::dependency)
             .forEach(range -> missing.add("the range type " + range.name() + ", which its multirange type " + range.multirange() + " needs"));
+        extensions.forEach(extension -> missing.add("the extension " + extension.name().name() + " in the schema " + extension.name().schema()
+            + ", which objects of the loaded schemas use"));
         if (!missing.isEmpty()) {
             Collections.sort(missing);
             throw new SchemaRenderException("The rendered objects need objects that the file holds only as dependencies, which the dependency mode fail refuses: "
@@ -221,9 +276,12 @@ public final class PostgresRenderer
      * not hold as selected ones, by their keys.
      *
      * @param withoutMissing whether a reference to no object of the model is left out, as the file leaves out the dependencies anyway
+     * @param systemObjects whether the objects of {@code pg_catalog} and {@code information_schema} are dependencies too, see
+     *     {@link RenderOptions#systemObjects()}
+     * @param extensions the extensions that the file holds as selected objects; an object that one of them owns is no dependency, the extension creates it
      * @throws SchemaRenderException when a reference points to no object of the model, unless {@code withoutMissing}; it names every such reference
      */
-    private static Dependencies dependencies(SchemaModel model, List<DatabaseObject> selected, boolean withoutMissing)
+    private static Dependencies dependencies(SchemaModel model, List<DatabaseObject> selected, boolean withoutMissing, boolean systemObjects, Set<ObjectName> extensions)
     {
         Map<LoadEdges.Key, DatabaseObject> byKey = new HashMap<>();
         model.objects().forEach(object -> byKey.put(LoadEdges.Key.of(Dialect.POSTGRESQL, object), object));
@@ -236,7 +294,7 @@ public final class PostgresRenderer
         while (!found.isEmpty()) {
             DatabaseObject object = found.remove();
             for (Reference reference : object.dependsOn()) {
-                if (!DEPENDENCY_REASONS.contains(reference.reason())) {
+                if (!DEPENDENCY_REASONS.contains(reference.reason()) || (!systemObjects && SYSTEM_SCHEMAS.contains(reference.name().schema()))) {
                     continue;
                 }
                 LoadEdges.Key key = LoadEdges.Key.of(Dialect.POSTGRESQL, reference);
@@ -248,7 +306,7 @@ public final class PostgresRenderer
                     unknown.add(new MissingDependency(object, reference));
                     continue;
                 }
-                if (selectedKeys.contains(key)) {
+                if (selectedKeys.contains(key) || ownedByOneOf(target, extensions)) {
                     continue;
                 }
                 edges.add(new MissingDependency(object, reference));
@@ -267,6 +325,13 @@ public final class PostgresRenderer
                 + " Load the model with the dependency mode load, or render it with the dependency mode skip", List.copyOf(unknown));
         }
         return new Dependencies(result, neededBy, List.copyOf(edges));
+    }
+
+    /** Whether one of the extensions owns the object, along its {@link Reference.Reason#EXTENSION_OBJECT} edge. */
+    private static boolean ownedByOneOf(DatabaseObject object, Set<ObjectName> extensions)
+    {
+        return !extensions.isEmpty() && object.dependsOn().stream()
+            .anyMatch(reference -> reference.reason() == Reference.Reason.EXTENSION_OBJECT && extensions.contains(reference.name()));
     }
 
     private static String kind(DatabaseObject object)
@@ -332,8 +397,11 @@ public final class PostgresRenderer
         return new RenderedObject(range.name().schema(), range.name().name(), ObjectKind.TYPE, headers, statement);
     }
 
-    /** @param dependency whether the file holds the domain only because a rendered object needs it */
-    private static RenderedObject domain(Domain domain, boolean dependency)
+    /**
+     * @param dependency whether the file holds the domain only because a rendered object needs it
+     * @param later where a check added {@code NOT VALID} goes, as a statement after the tables, with {@link RenderOptions#separateConstraints()}
+     */
+    private static RenderedObject domain(Domain domain, boolean dependency, RenderOptions options, List<Later> later)
     {
         List<String> headers = new ArrayList<>();
         String arrayType = arrayTypeAnnotation(domain.baseType());
@@ -350,8 +418,13 @@ public final class PostgresRenderer
         if (domain.notNull()) {
             statement.append(" NOT NULL");
         }
+        List<Domain.Check> invalid = new ArrayList<>();
         for (Domain.Check check : domain.checks()) {
-            statement.append("\n  CONSTRAINT ").append(check.name().sql()).append(' ').append(check.definition());
+            if (options.separateConstraints() && !check.validated()) {
+                invalid.add(check);
+            } else {
+                statement.append("\n  CONSTRAINT ").append(check.name().sql()).append(' ').append(check.definition());
+            }
         }
         if (domain.defaultValue() != null) {
             // Last, so a reader does not have to parse the expression to find its end.
@@ -360,7 +433,12 @@ public final class PostgresRenderer
         if (!dependency) {
             statement.append(comment("DOMAIN", domain.name().sql(), domain.comment()));
         }
-        return new RenderedObject(domain.name().schema(), domain.name().name(), ObjectKind.DOMAIN, headers, statement.toString());
+        RenderedObject result = new RenderedObject(domain.name().schema(), domain.name().name(), ObjectKind.DOMAIN, headers, statement.toString());
+        for (Domain.Check check : invalid) {
+            later.add(new Later(RenderedObject.ownedBy(result, StatementKind.CONSTRAINT, check.name().name(), "ALTER DOMAIN " + domain.name().sql() + " ADD CONSTRAINT "
+                + check.name().sql() + " " + check.definition(), Reference.Reason.TYPE_USAGE, List.of())));
+        }
+        return result;
     }
 
     private static RenderedObject sequence(Sequence sequence, RenderOptions options)
@@ -374,28 +452,151 @@ public final class PostgresRenderer
         return RenderedObject.of(ObjectKind.SEQUENCE, sequence.name().schema(), sequence.name().name(), statement);
     }
 
-    private static RenderedObject table(Table table, RenderOptions options)
+    /**
+     * A statement after the tables, with the edges of the model that it needs besides its owner, which resolve once every statement of the file is known.
+     *
+     * @param statement the statement
+     * @param references what it needs
+     */
+    private record Later(RenderedObject statement, List<Reference> references)
+    {
+
+        Later(RenderedObject statement)
+        {
+            this(statement, List.of());
+        }
+    }
+
+    /**
+     * A table's or view's statement, and the edges of its indexes and constraints that it does not need, as they stand in statements of their own.
+     *
+     * @param statement the statement
+     * @param removed the edges that the statement does not need
+     */
+    private record RelationStatement(RenderedObject statement, Set<Reference> removed)
+    {
+
+        /** The object, without the edges that its statement does not need. */
+        DatabaseObject without(DatabaseObject object)
+        {
+            return removed.isEmpty() ? object
+                : PostgresDependencyLoader.withDependsOn(object, object.dependsOn().stream().filter(reference -> !removed.contains(reference)).toList());
+        }
+    }
+
+    /**
+     * Which edges of an index or constraint lead back to its own table or view, such as a function that takes the table's rows: such a part cannot stand in
+     * its table's statement, which the function waits for.
+     */
+    private static final class Cycles
+    {
+
+        private final Map<LoadEdges.Key, DatabaseObject> byKey = new HashMap<>();
+
+        Cycles(SchemaModel model)
+        {
+            model.objects().forEach(object -> byKey.putIfAbsent(LoadEdges.Key.of(Dialect.POSTGRESQL, object), object));
+        }
+
+        /** The references that lead back to the object, along the edges that order the file. */
+        Set<Reference> back(List<Reference> references, DatabaseObject object)
+        {
+            LoadEdges.Key target = LoadEdges.Key.of(Dialect.POSTGRESQL, object);
+            Set<Reference> result = new LinkedHashSet<>();
+            for (Reference reference : references) {
+                if (LoadEdges.ordersObject(reference.reason()) && reaches(LoadEdges.Key.of(Dialect.POSTGRESQL, reference), target)) {
+                    result.add(reference);
+                }
+            }
+            return result;
+        }
+
+        private boolean reaches(LoadEdges.Key from, LoadEdges.Key target)
+        {
+            Set<LoadEdges.Key> seen = new HashSet<>();
+            Deque<LoadEdges.Key> found = new ArrayDeque<>(List.of(from));
+            while (!found.isEmpty()) {
+                LoadEdges.Key key = found.remove();
+                if (key.equals(target)) {
+                    return true;
+                }
+                DatabaseObject object = byKey.get(key);
+                if (object == null || !seen.add(key)) {
+                    continue;
+                }
+                object.dependsOn().stream().filter(reference -> LoadEdges.ordersObject(reference.reason()))
+                    .forEach(reference -> found.add(LoadEdges.Key.of(Dialect.POSTGRESQL, reference)));
+            }
+            return false;
+        }
+    }
+
+    /**
+     * A table's statement. With {@link RenderOptions#separateConstraints()}, the constraints that go after the tables are added to {@code later}, each as a
+     * statement that needs the table, and so is an index or a check that calls a function, which may take the table's rows.
+     *
+     * @param tables the tables of the model by their names, of which an inheritance child takes the columns that it inherits
+     */
+    private static RelationStatement table(Table table, RenderOptions options, List<Later> later, Map<ObjectName, Table> tables, Cycles cycles)
     {
         if (table.dependency()) {
-            return rowTable(table);
+            return new RelationStatement(rowTable(table), Set.of());
         }
+        String quoted = table.name().sql();
+        RenderedObject owner = RenderedObject.table(table.name().schema(), table.name().name(), "CREATE TABLE " + quoted);
+        boolean separate = options.separateConstraints();
+        Set<Reference> removed = new LinkedHashSet<>();
+        Table parent = table.partition() ? tables.get(table.parents().getFirst()) : null;
+        // An inheritance child gets from INHERITS what it does not define itself. A partition states everything, as ATTACH PARTITION checks it.
+        boolean inheritance = !table.parents().isEmpty() && !table.partition();
+        boolean onlyLocal = !options.inheritedColumns() && inheritance;
         List<String> headers = new ArrayList<>(arrayTypeAnnotations(table.columns()));
         List<String> items = new ArrayList<>();
-        ColumnStyle style = new ColumnStyle(table.name().name(), options.sequenceOptions(), options.notNullConstraints());
+        // A partition gets the identity of its partitioned table's column by ATTACH PARTITION, which refuses a partition with one of its own.
+        ColumnStyle style = new ColumnStyle(table.name().name(), options.sequenceOptions(), options.notNullConstraints(), separate,
+            options.inheritedColumns() || !table.partition());
         ObjectName ofType = options.typedTables() ? table.ofType() : null;
+        List<String> inheritedChanges = new ArrayList<>();
         for (Column column : table.columns()) {
+            Column stated = column;
+            if (onlyLocal) {
+                inheritedChanges.addAll(inheritedColumnChanges(table, column, tables));
+                if (!column.local()) {
+                    continue;
+                }
+                if (inheritedNotNull(column)) {
+                    // Its NOT NULL comes from a parent, which INHERITS merges; stated here, it would be the child's own.
+                    stated = new Column(column.name(), column.type(), column.collation(), column.identity(), column.generation(), false, column.defaultValue(),
+                        column.generationExpression(), column.comment(), column.identitySequence(), column.local(), null);
+                }
+            }
             if (ofType == null) {
-                items.add(item(column, style));
+                items.add(item(stated, style));
             } else {
                 String constraints = columnConstraints(column, style);
                 if (!constraints.isEmpty()) {
                     items.add(column.name().sql() + " WITH OPTIONS" + constraints);
                 }
             }
+            Column.NotNullConstraint notNull = column.notNullConstraint();
+            if (style.separateInvalid() && notNull != null && !notNull.validated()) {
+                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, notNull.name().name(), "ALTER TABLE " + quoted + " ADD CONSTRAINT "
+                    + notNull.name().sql() + " NOT NULL " + column.name().sql() + (notNull.noInherit() ? " NO INHERIT" : "") + " NOT VALID", Reference.Reason.VIEW_USAGE,
+                    List.of())));
+            }
         }
+        Set<String> keys = new HashSet<>();
         for (Table.Constraint constraint : table.constraints()) {
+            if (onlyLocal && !constraint.local()) {
+                continue;
+            }
+            // A partition's constraint that its partitioned table adds after the tables comes with it, as that statement recurses to the partitions.
+            if (separate && parent != null && !constraint.local() && constraintAfterTables(parent, constraint.name(), tables, cycles)) {
+                continue;
+            }
             String definition = constraint.definition();
-            if (constraint.type() == Table.ConstraintType.FOREIGN_KEY) {
+            boolean foreignKey = constraint.type() == Table.ConstraintType.FOREIGN_KEY;
+            if (foreignKey) {
                 definition = qualifyReferencedTable(definition, Objects.requireNonNull(constraint.referencedTableInDefinition(), "the referenced table of a foreign key"),
                     Objects.requireNonNull(constraint.referencedTable(), "the referenced table of a foreign key").sql());
                 if (constraint.matchingUniqueIndexes() > 1) {
@@ -406,9 +607,23 @@ public final class PostgresRenderer
                     continue;
                 }
             }
-            items.add("CONSTRAINT " + constraint.name().sql() + " " + definition);
+            String key = uniqueKey(constraint);
+            boolean duplicate = key != null && !keys.add(key);
+            String alter = "ALTER TABLE " + quoted + " ADD CONSTRAINT " + constraint.name().sql() + " " + definition;
+            if (separate && foreignKey) {
+                if (!(table.partition() && constraint.fromParentTable())) {
+                    ObjectName referenced = Objects.requireNonNull(constraint.referencedTable(), "the referenced table of a foreign key");
+                    later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.FOREIGN_KEY, constraint.name().name(), alter, Reference.Reason.FOREIGN_KEY,
+                        List.of(new RenderedObject.Id(ObjectKind.TABLE, referenced.schema(), referenced.name()))), constraint.dependsOn()));
+                }
+            } else if (separate && (!constraint.validated() || duplicate || !cycles.back(constraint.dependsOn(), table).isEmpty())) {
+                removed.addAll(cycles.back(constraint.dependsOn(), table));
+                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, constraint.name().name(), alter, Reference.Reason.VIEW_USAGE, List.of()),
+                    constraint.dependsOn()));
+            } else {
+                items.add("CONSTRAINT " + constraint.name().sql() + " " + definition);
+            }
         }
-        String quoted = table.name().sql();
         boolean foreign = table.type() == Table.Type.FOREIGN;
         StringBuilder statement = new StringBuilder(foreign ? "CREATE FOREIGN TABLE " : table.unlogged() ? "CREATE UNLOGGED TABLE " : "CREATE TABLE ").append(quoted).append(' ');
         if (ofType == null) {
@@ -419,21 +634,129 @@ public final class PostgresRenderer
         if (table.partitionKey() != null) {
             statement.append(" PARTITION BY ").append(table.partitionKey());
         }
-        if (!table.parents().isEmpty() && !table.partition()) {
+        if (inheritance) {
             statement.append(" INHERITS (").append(table.parents().stream().map(ObjectName::sql).collect(Collectors.joining(", "))).append(')');
         }
         if (table.server() != null) {
             statement.append(" SERVER ").append(table.server().sql());
+            if (options.foreignTableOptions()) {
+                statement.append(options(table.foreignOptions()));
+            }
         }
+        inheritedChanges.forEach(change -> statement.append(";\nALTER TABLE ONLY ").append(quoted).append(" ALTER COLUMN ").append(change));
         for (Index index : table.indexes()) {
-            statement.append(";\n").append(index.definition());
+            Set<Reference> back = separate ? cycles.back(index.dependsOn(), table) : Set.of();
+            if (separate && indexWithItsParent(table, index, tables, cycles)) {
+                continue;
+            }
+            if (!back.isEmpty()) {
+                removed.addAll(back);
+                // After the partitions are attached, an index of a partitioned table has to create and attach theirs, which ON ONLY leaves out.
+                String definition = table.type() == Table.Type.PARTITIONED ? index.definition().replaceFirst(" ON ONLY ", " ON ") : index.definition();
+                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.INDEX, index.name().name(), definition, Reference.Reason.VIEW_USAGE, List.of()),
+                    index.dependsOn()));
+            } else {
+                statement.append(";\n").append(index.definition());
+            }
         }
         if (table.partition()) {
             statement.append(";\nALTER TABLE ONLY ").append(table.parents().getFirst().sql()).append(" ATTACH PARTITION ").append(quoted).append(' ').append(table.partitionBound());
         }
         statement.append(comment(foreign ? "FOREIGN TABLE" : "TABLE", quoted, table.comment()));
         statement.append(columnComments(quoted, table.columns()));
-        return new RenderedObject(table.name().schema(), table.name().name(), ObjectKind.TABLE, headers, statement.toString());
+        return new RelationStatement(new RenderedObject(table.name().schema(), table.name().name(), ObjectKind.TABLE, headers, statement.toString()), removed);
+    }
+
+    /**
+     * Whether a table's constraint of the name stands after the tables, with {@link RenderOptions#separateConstraints()}: a foreign key, a constraint added
+     * {@code NOT VALID}, one whose edges lead back to its table, or one that a partition gets from such a constraint of its partitioned table.
+     */
+    private static boolean constraintAfterTables(Table table, Identifier name, Map<ObjectName, Table> tables, Cycles cycles)
+    {
+        Table.Constraint constraint = table.constraints().stream().filter(each -> each.name().equals(name)).findFirst().orElse(null);
+        if (constraint == null) {
+            return false;
+        }
+        if (constraint.type() == Table.ConstraintType.FOREIGN_KEY || !constraint.validated() || !cycles.back(constraint.dependsOn(), table).isEmpty()) {
+            return true;
+        }
+        Table parent = table.partition() ? tables.get(table.parents().getFirst()) : null;
+        return parent != null && !constraint.local() && constraintAfterTables(parent, name, tables, cycles);
+    }
+
+    /**
+     * Whether a partition's index comes with the index of its partitioned table that it is attached to, as that one stands after the tables and creates
+     * the indexes of the partitions, with the names PostgreSQL chooses.
+     */
+    private static boolean indexWithItsParent(Table table, Index index, Map<ObjectName, Table> tables, Cycles cycles)
+    {
+        Identifier parentIndex = index.parent();
+        Table parent = table.partition() ? tables.get(table.parents().getFirst()) : null;
+        if (parentIndex == null || parent == null) {
+            return false;
+        }
+        Index attachedTo = parent.indexes().stream().filter(each -> each.name().equals(parentIndex)).findFirst().orElse(null);
+        return attachedTo != null && (!cycles.back(attachedTo.dependsOn(), parent).isEmpty() || indexWithItsParent(parent, attachedTo, tables, cycles));
+    }
+
+    /** Whether a PostgreSQL 18 column's {@code NOT NULL} constraint is one that the table only inherits. */
+    private static boolean inheritedNotNull(Column column)
+    {
+        Column.NotNullConstraint constraint = column.notNullConstraint();
+        return column.notNull() && constraint != null && !constraint.local();
+    }
+
+    /**
+     * What an inheritance child sets on a column that it inherits, unlike its parents, as {@code ALTER COLUMN} clauses: a {@code NOT NULL} that no parent has,
+     * and a default other than the parents' one, or none where a parent has one. A column of a parent that the model does not hold is compared with nothing:
+     * its {@code NOT NULL} and default are set.
+     */
+    private static List<String> inheritedColumnChanges(Table table, Column column, Map<ObjectName, Table> tables)
+    {
+        if (column.generation() != Column.Generation.NONE || column.identity() != Column.Identity.NONE) {
+            return List.of();
+        }
+        List<Column> inherited = new ArrayList<>();
+        boolean allParents = true;
+        for (ObjectName parent : table.parents()) {
+            Table parentTable = tables.get(parent);
+            if (parentTable == null) {
+                allParents = false;
+                continue;
+            }
+            parentTable.columns().stream().filter(other -> other.name().equals(column.name())).forEach(inherited::add);
+        }
+        if (inherited.isEmpty() && (allParents || column.local())) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        String name = column.name().sql();
+        if (column.notNull() && inherited.stream().noneMatch(Column::notNull) && !column.local() && !inheritedNotNull(column)) {
+            result.add(name + " SET NOT NULL");
+        }
+        String inheritedDefault = inherited.stream().map(Column::defaultValue).filter(Objects::nonNull).findFirst().orElse(null);
+        if (column.local()) {
+            if (column.defaultValue() == null && inheritedDefault != null) {
+                result.add(name + " DROP DEFAULT");
+            }
+        } else if (column.defaultValue() == null ? inheritedDefault != null : !column.defaultValue().equals(inheritedDefault)) {
+            result.add(column.defaultValue() == null ? name + " DROP DEFAULT" : name + " SET DEFAULT " + column.defaultValue());
+        }
+        return result;
+    }
+
+    /**
+     * What a primary key or unique constraint covers, the text after {@code PRIMARY KEY} or {@code UNIQUE}, which is the same for a unique constraint that
+     * duplicates another one; null for any other constraint.
+     */
+    private static @Nullable String uniqueKey(Table.Constraint constraint)
+    {
+        String definition = constraint.definition();
+        return switch (constraint.type()) {
+            case PRIMARY_KEY -> definition.startsWith("PRIMARY KEY ") ? definition.substring("PRIMARY KEY ".length()) : null;
+            case UNIQUE -> definition.startsWith("UNIQUE ") ? definition.substring("UNIQUE ".length()) : null;
+            case EXCLUSION, FOREIGN_KEY, CHECK -> null;
+        };
     }
 
     /** A table that the file holds only for the rows a function returns: an ordinary table with the columns. */
@@ -446,7 +769,7 @@ public final class PostgresRenderer
     }
 
     /** @param onlyColumns whether the file holds the view only for the rows a function returns */
-    private static RenderedObject view(View view, boolean onlyColumns, RenderOptions options)
+    private static RelationStatement view(View view, boolean onlyColumns, RenderOptions options, List<Later> later, Cycles cycles)
     {
         boolean dependency = onlyColumns || view.dependency();
         String quoted = view.name().sql();
@@ -479,15 +802,28 @@ public final class PostgresRenderer
                 statement.append(";\nALTER VIEW ").append(quoted).append(" ALTER COLUMN ").append(column.name().sql()).append(" SET DEFAULT ").append(column.defaultValue());
             }
         }
+        Set<Reference> removed = new LinkedHashSet<>();
+        List<Index> separated = new ArrayList<>();
         if (!dependency) {
             for (Index index : view.indexes()) {
-                statement.append(";\n").append(index.definition());
+                Set<Reference> back = options.separateConstraints() ? cycles.back(index.dependsOn(), view) : Set.of();
+                if (back.isEmpty()) {
+                    statement.append(";\n").append(index.definition());
+                } else {
+                    removed.addAll(back);
+                    separated.add(index);
+                }
             }
             statement.append(comment(kind, quoted, view.comment()));
             statement.append(columnComments(quoted, view.columns()));
         }
-        return new RenderedObject(view.name().schema(), view.name().name(), view.materialized() ? ObjectKind.MATERIALIZED_VIEW : ObjectKind.VIEW, headers,
+        RenderedObject result = new RenderedObject(view.name().schema(), view.name().name(), view.materialized() ? ObjectKind.MATERIALIZED_VIEW : ObjectKind.VIEW, headers,
             statement.toString());
+        for (Index index : separated) {
+            later.add(new Later(RenderedObject.ownedBy(result, StatementKind.INDEX, index.name().name(), index.definition(), Reference.Reason.VIEW_USAGE, List.of()),
+                index.dependsOn()));
+        }
+        return new RelationStatement(result, removed);
     }
 
     /** @throws SchemaRenderException when the name or the type has a line break */
@@ -658,10 +994,16 @@ public final class PostgresRenderer
         return "CREATE AGGREGATE " + routine.name().sql() + signature + " (" + String.join(", ", items) + ")";
     }
 
-    private static RenderedObject extension(Extension extension, RenderOptions options)
+    /**
+     * @param loadedSchemas for an extension that the file holds only because objects need it, the schemas of the model; its own schema is created before it
+     *     when it is not one of them. Null for a selected extension.
+     */
+    private static RenderedObject extension(Extension extension, RenderOptions options, @Nullable List<String> loadedSchemas)
     {
-        return RenderedObject.of(ObjectKind.EXTENSION, extension.name().schema(), extension.name().name(), "CREATE EXTENSION IF NOT EXISTS " + extension.name().quotedName()
-            + " WITH SCHEMA " + extension.name().quotedSchema() + (options.extensionVersions() ? " VERSION " + literal(extension.version()) : ""));
+        String schema = loadedSchemas == null || loadedSchemas.contains(extension.name().schema()) ? "" : "CREATE SCHEMA IF NOT EXISTS " + extension.name().quotedSchema() + ";\n";
+        return new RenderedObject(extension.name().schema(), extension.name().name(), ObjectKind.EXTENSION,
+            loadedSchemas == null ? List.of() : List.of(Annotations.line(Annotations.NOT_GENERATED)), schema + "CREATE EXTENSION IF NOT EXISTS "
+            + extension.name().quotedName() + " WITH SCHEMA " + extension.name().quotedSchema() + (options.extensionVersions() ? " VERSION " + literal(extension.version()) : ""));
     }
 
     private static RenderedObject wrapper(ForeignDataWrapper wrapper)
@@ -694,18 +1036,39 @@ public final class PostgresRenderer
         return name.matches("[a-z_][a-z0-9_]*") ? name : "\"" + name.replace("\"", "\"\"") + "\"";
     }
 
-    private static RenderedObject trigger(Trigger trigger)
+    /** @param onView whether the trigger is on a view, whose triggers fire as PostgreSQL decides: it refuses to change their state */
+    private static RenderedObject trigger(Trigger trigger, boolean onView)
     {
         String on = trigger.name().quotedName() + " ON " + trigger.table().sql();
-        String statement = trigger.definition() + firingState(trigger.table(), "TRIGGER", trigger.name(), trigger.state()) + comment("TRIGGER", on, trigger.comment());
+        String statement = trigger.definition() + (onView ? "" : firingState(trigger.table(), "TRIGGER", trigger.name(), trigger.state()))
+            + comment("TRIGGER", on, trigger.comment());
         return new RenderedObject(StatementKind.TRIGGER, trigger.table().schema(), trigger.table().name(), trigger.name().name(), List.of(), statement, List.of());
     }
 
-    private static RenderedObject rule(Rule rule)
+    /** @param onView whether the rule is on a view, whose rules PostgreSQL refuses to disable */
+    private static RenderedObject rule(Rule rule, boolean onView)
     {
         String on = rule.name().quotedName() + " ON " + rule.table().sql();
-        String statement = rule.definition() + firingState(rule.table(), "RULE", rule.name(), rule.state()) + comment("RULE", on, rule.comment());
+        String statement = rule.definition() + (onView ? "" : firingState(rule.table(), "RULE", rule.name(), rule.state())) + comment("RULE", on, rule.comment());
         return new RenderedObject(StatementKind.RULE, rule.table().schema(), rule.table().name(), rule.name().name(), List.of(), statement, List.of());
+    }
+
+    /**
+     * The state of a trigger that a partition got from the trigger of its partitioned table at the top, {@code root}, which the file creates, and whose
+     * state goes to every partition; this one's only, after it.
+     */
+    private static RenderedObject clonedTriggerState(Trigger trigger, ObjectName root)
+    {
+        String change = switch (trigger.state()) {
+            case ENABLED -> "ENABLE";
+            case DISABLED -> "DISABLE";
+            case REPLICA -> "ENABLE REPLICA";
+            case ALWAYS -> "ENABLE ALWAYS";
+        };
+        return new RenderedObject(StatementKind.TRIGGER, trigger.table().schema(), trigger.table().name(), trigger.name().name(), List.of(),
+            "ALTER TABLE ONLY " + trigger.table().sql() + " " + change + " TRIGGER " + trigger.name().quotedName(),
+            List.of(new RenderedObject.Edge(new RenderedObject.Id(StatementKind.TRIGGER, root.schema(), root.name(), trigger.name().name()), Reference.Reason.VIEW_USAGE),
+                new RenderedObject.Edge(new RenderedObject.Id(ObjectKind.TABLE, trigger.table().schema(), trigger.table().name()), Reference.Reason.VIEW_USAGE)));
     }
 
     /** The statement that sets when a trigger or rule fires, after another one, or the empty string for the default. */
@@ -774,12 +1137,15 @@ public final class PostgresRenderer
      * @param table the table's name, which the name the database chooses for a {@code NOT NULL} constraint starts with, or null for no table
      * @param sequenceOptions whether an identity column states its sequence, see {@link RenderOptions#sequenceOptions()}
      * @param notNullConstraints whether a {@code NOT NULL} constraint states its name, see {@link RenderOptions#notNullConstraints()}
+     * @param separateInvalid whether a {@code NOT NULL} constraint added {@code NOT VALID} is left out, as a statement after the tables adds it, see
+     *     {@link RenderOptions#separateConstraints()}
+     * @param identity whether an identity column states its identity; a partition gets it from its partitioned table
      */
-    private record ColumnStyle(@Nullable String table, boolean sequenceOptions, boolean notNullConstraints)
+    private record ColumnStyle(@Nullable String table, boolean sequenceOptions, boolean notNullConstraints, boolean separateInvalid, boolean identity)
     {
 
         /** As a composite type's attribute, or as a column of a table that the file holds only for its rows. */
-        static final ColumnStyle PLAIN = new ColumnStyle(null, false, false);
+        static final ColumnStyle PLAIN = new ColumnStyle(null, false, false, false, true);
     }
 
     /** A column of a table or an attribute of a composite type, as a line of its statement. */
@@ -796,22 +1162,26 @@ public final class PostgresRenderer
     private static String columnConstraints(Column column, ColumnStyle style)
     {
         StringBuilder item = new StringBuilder();
-        switch (column.identity()) {
+        Column.Identity identity = style.identity() ? column.identity() : Column.Identity.NONE;
+        switch (identity) {
             case ALWAYS -> item.append(" GENERATED ALWAYS AS IDENTITY");
             case BY_DEFAULT -> item.append(" GENERATED BY DEFAULT AS IDENTITY");
             case NONE -> {
             }
         }
         Column.IdentitySequence sequence = column.identitySequence();
-        if (column.identity() != Column.Identity.NONE && style.sequenceOptions() && sequence != null) {
-            item.append(" (SEQUENCE NAME ").append(sequence.name().sql()).append(" START WITH ").append(sequence.start()).append(" INCREMENT BY ").append(sequence.increment())
+        if (identity != Column.Identity.NONE && style.sequenceOptions() && sequence != null) {
+            item.append(" (SEQUENCE NAME ").append(sequence.name().sql())
+                .append(sequence.dataType().sql().equals(column.type().sql()) ? "" : " AS " + sequence.dataType().sql())
+                .append(" START WITH ").append(sequence.start()).append(" INCREMENT BY ").append(sequence.increment())
                 .append(" MINVALUE ").append(sequence.minValue()).append(" MAXVALUE ").append(sequence.maxValue()).append(" CACHE ").append(sequence.cache())
                 .append(sequence.cycle() ? " CYCLE)" : " NO CYCLE)");
         }
         if (column.generation() != Column.Generation.NONE) {
             item.append(" GENERATED ALWAYS AS (").append(column.generationExpression()).append(") ").append(column.generation() == Column.Generation.VIRTUAL ? "VIRTUAL" : "STORED");
         }
-        if (column.notNull()) {
+        Column.NotNullConstraint invalid = column.notNullConstraint();
+        if (column.notNull() && !(style.separateInvalid() && invalid != null && !invalid.validated())) {
             Column.NotNullConstraint constraint = column.notNullConstraint();
             if (style.notNullConstraints() && constraint != null
                 && (constraint.noInherit() || !constraint.name().name().equals(style.table() + "_" + column.name().name() + "_not_null"))) {

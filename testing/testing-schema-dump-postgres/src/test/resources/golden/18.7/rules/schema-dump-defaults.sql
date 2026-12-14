@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE TABLE app.entry (

@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
@@ -10,10 +14,8 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA app;
 
 CREATE EXTENSION IF NOT EXISTS tiny WITH SCHEMA app;
 
-CREATE TYPE app_reporting.tiny_state AS ENUM ('x');
-
-CREATE DOMAIN app.tiny_amount AS numeric(7,2) NOT NULL
-  CONSTRAINT tiny_amount_check CHECK ((VALUE > (0)::numeric));
+CREATE SCHEMA IF NOT EXISTS elsewhere;
+CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA elsewhere;
 
 CREATE TYPE app.pair AS (
   a app.tiny_state,
@@ -22,25 +24,18 @@ CREATE TYPE app.pair AS (
   d app.hstore
 );
 
-CREATE TYPE app.tiny_pair AS (
-  a app.tiny_state,
-  b app.tiny_amount
-);
+CREATE TYPE app_reporting.tiny_state AS ENUM ('x');
 
 CREATE DOMAIN app.own AS app.tiny_amount
   CONSTRAINT own_check CHECK (((VALUE)::numeric < (9)::numeric));
 
-CREATE DOMAIN app.tiny_list AS integer[];
-
-CREATE DOMAIN app.tiny_over AS app.tiny_amount;
-
 CREATE TABLE app.child (
-  id integer NOT NULL DEFAULT nextval('app.tiny_table_id_seq'::regclass),
-  code text NOT NULL,
-  state app.tiny_state DEFAULT 'a'::app.tiny_state,
-  amount app.tiny_amount,
   more integer
 ) INHERITS (app.tiny_table);
+ALTER TABLE ONLY app.child ALTER COLUMN id SET NOT NULL;
+ALTER TABLE ONLY app.child ALTER COLUMN id SET DEFAULT nextval('app.tiny_table_id_seq'::regclass);
+ALTER TABLE ONLY app.child ALTER COLUMN code SET NOT NULL;
+ALTER TABLE ONLY app.child ALTER COLUMN state SET DEFAULT 'a'::app.tiny_state;
 
 CREATE TABLE app.svals (
   entry integer NOT NULL,
@@ -50,12 +45,6 @@ CREATE TABLE app.svals (
 CREATE TABLE app.tiny_as_table (
   entry integer NOT NULL,
   CONSTRAINT tiny_as_table_pkey PRIMARY KEY (entry)
-);
-
-CREATE TABLE app.tiny_rowtype (
-  id integer,
-  amount app.tiny_amount,
-  matrix integer[][]
 );
 
 CREATE TABLE app.uses (
@@ -77,8 +66,7 @@ CREATE TABLE app.uses (
   n integer DEFAULT nextval('app.tiny_seq'::regclass),
   name text,
   CONSTRAINT uses_pkey PRIMARY KEY (id),
-  CONSTRAINT uses_email_key UNIQUE (email),
-  CONSTRAINT uses_owner_fkey FOREIGN KEY (owner) REFERENCES app.tiny_table(id)
+  CONSTRAINT uses_email_key UNIQUE (email)
 );
 CREATE INDEX uses_name ON app.uses USING gin (name app.gin_trgm_ops);
 
@@ -86,6 +74,8 @@ CREATE TABLE app_reporting.tiny_table (
   id integer NOT NULL,
   CONSTRAINT tiny_table_pkey PRIMARY KEY (id)
 );
+
+ALTER TABLE app.uses ADD CONSTRAINT uses_owner_fkey FOREIGN KEY (owner) REFERENCES app.tiny_table(id);
 
 CREATE FUNCTION app.each(z integer) RETURNS SETOF integer
  LANGUAGE sql
@@ -102,6 +92,10 @@ AS $function$SELECT 'a'::app.tiny_state$function$;
 CREATE FUNCTION app.row_types() RETURNS SETOF app.tiny_rowtype
  LANGUAGE sql
 AS $function$SELECT * FROM app.tiny_rowtype$function$;
+
+CREATE FUNCTION app.row_views() RETURNS SETOF app.tiny_view
+ LANGUAGE sql
+AS $function$SELECT * FROM app.tiny_view$function$;
 
 CREATE FUNCTION app.similarity(a integer, b integer) RETURNS integer
  LANGUAGE sql
@@ -147,17 +141,6 @@ CREATE VIEW app.of_uses AS
     name,
     app.similarity(name, 'x'::text) AS s
    FROM app.uses;
-
-CREATE VIEW app.tiny_view AS
-/* body not dumped */
-SELECT
-  NULL::integer AS id,
-  NULL::app.tiny_amount AS amount
-WHERE false;
-
-CREATE FUNCTION app.row_views() RETURNS SETOF app.tiny_view
- LANGUAGE sql
-AS $function$SELECT * FROM app.tiny_view$function$;
 
 CREATE MATERIALIZED VIEW app.stored_uses AS
  SELECT id,

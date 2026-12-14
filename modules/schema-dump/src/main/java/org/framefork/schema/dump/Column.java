@@ -41,8 +41,9 @@ public record Column(Identifier name, DataType type, @Nullable String collation,
      * @param maxValue its maximum value
      * @param cache how many values a session takes at once
      * @param cycle whether it starts again when it reaches the end
+     * @param dataType the type of its values, which is the column's type unless the sequence was altered
      */
-    public record IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle)
+    public record IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType)
     {
     }
 

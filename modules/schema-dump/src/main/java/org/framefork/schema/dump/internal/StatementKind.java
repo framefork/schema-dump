@@ -41,6 +41,9 @@ public enum StatementKind
     /** The {@code OWNED BY} of a sequence, after both the sequence and the table whose column owns it. */
     SEQUENCE_OWNER,
 
+    /** An index created after its table, as it calls a function that may take the table's rows. */
+    INDEX,
+
     /** The privileges on an object. */
     GRANT;
 
@@ -50,8 +53,8 @@ public enum StatementKind
      * type loads after the sequence; then types, domains, tables, the statements that go after the tables, routines and views, and at the end triggers,
      * rules and grants.
      */
-    static final List<StatementKind> LOAD = List.of(SCHEMA, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, SEQUENCE, TYPE, DOMAIN, TABLE, CONSTRAINT, FOREIGN_KEY,
-        SEQUENCE_OWNER, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, TRIGGER, RULE, GRANT);
+    static final List<StatementKind> LOAD = List.of(SCHEMA, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, SEQUENCE, TYPE, DOMAIN, TABLE, CONSTRAINT, INDEX,
+        FOREIGN_KEY, SEQUENCE_OWNER, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, TRIGGER, RULE, GRANT);
 
     /** The kind of the statement of a model object. */
     public static StatementKind of(ObjectKind kind)
@@ -79,7 +82,7 @@ public enum StatementKind
     {
         return switch (this) {
             case SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER -> false;
-            case TRIGGER, RULE, CONSTRAINT, FOREIGN_KEY, SEQUENCE_OWNER, GRANT -> true;
+            case TRIGGER, RULE, CONSTRAINT, FOREIGN_KEY, SEQUENCE_OWNER, INDEX, GRANT -> true;
         };
     }
 

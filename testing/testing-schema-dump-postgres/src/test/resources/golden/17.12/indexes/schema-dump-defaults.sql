@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
@@ -47,7 +51,6 @@ CREATE TABLE app.one (
   CONSTRAINT one_pkey PRIMARY KEY (id),
   CONSTRAINT same_unique UNIQUE (y),
   CONSTRAINT same_exclude EXCLUDE USING gist (r WITH &&),
-  CONSTRAINT same_foreign FOREIGN KEY (z) REFERENCES app.one(id),
   CONSTRAINT same_name CHECK ((x > 0))
 );
 
@@ -64,3 +67,5 @@ CREATE TABLE app_reporting.two (
 CREATE INDEX same_exclude ON app_reporting.two USING btree (id DESC);
 CREATE INDEX same_name ON app_reporting.two USING btree (id);
 CREATE INDEX same_unique ON app_reporting.two USING btree (id);
+
+ALTER TABLE app.one ADD CONSTRAINT same_foreign FOREIGN KEY (z) REFERENCES app.one(id);

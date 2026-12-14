@@ -101,7 +101,7 @@ class PostgresRendererTest
         Domain unused = new Domain(name("other", "unused"), INTEGER, null, false, List.of(), null, null, true, List.of());
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app"), amount, unused, function, view));
 
-        String withoutViews = SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true).build());
+        String withoutViews = SchemaRenderer.render(model, builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true).build());
 
         assertThat(withoutViews).isEqualTo("""
             CREATE SCHEMA IF NOT EXISTS app;
@@ -119,9 +119,9 @@ class PostgresRendererTest
 
             CREATE FUNCTION app.totals_of() RETURNS SETOF app.totals LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
             """);
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.NONE).build()))
+        assertThat(SchemaRenderer.render(model, builder().views(CodeMode.NONE).routines(CodeMode.NONE).build()))
             .isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\n\nCREATE DOMAIN app.amount AS integer;\nCOMMENT ON DOMAIN app.amount IS 'an amount';\n");
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.NONE).build())).contains("""
+        assertThat(SchemaRenderer.render(model, builder().routines(CodeMode.NONE).build())).contains("""
             CREATE VIEW app.totals AS
             SELECT 1 AS total;
             COMMENT ON VIEW app.totals IS 'the totals';
@@ -138,9 +138,9 @@ class PostgresRendererTest
             List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true, "nextval('t_id_seq'::regclass)", null, null)),
             List.of(), List.of(), List.of(), null, false, List.of(), null, null, List.of());
 
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(sequence, table)), RenderOptions.defaults()))
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(sequence, table)), defaults()))
             .contains("CREATE SEQUENCE app.t_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;");
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(sequence)), RenderOptions.defaults())).isEmpty();
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(sequence)), defaults())).isEmpty();
     }
 
     @Test
@@ -154,13 +154,13 @@ class PostgresRendererTest
             null, null, null, null, null, null, false, List.of(), null, null);
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(scalar, internal));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).annotations(true).build())).isEqualTo("""
+        assertThat(SchemaRenderer.render(model, builder().routines(CodeMode.SIGNATURES).annotations(true).build())).isEqualTo("""
             -- @overload 2
             CREATE FUNCTION app.f(a text DEFAULT 'x'::text) RETURNS integer LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
 
             CREATE FUNCTION app.g("any") RETURNS integer LANGUAGE internal AS $$any_in$$;
             """);
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(scalar)), RenderOptions.builder().annotations(true).build())).isEqualTo("""
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(scalar)), builder().annotations(true).build())).isEqualTo("""
             -- @overload 2
             CREATE FUNCTION app.f(a text DEFAULT 'x'::text) RETURNS integer
              LANGUAGE sql
@@ -175,13 +175,13 @@ class PostgresRendererTest
         Routine second = setReturning(INTEGER, 3);
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(first, second));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).annotations(true).build())).isEqualTo("""
+        assertThat(SchemaRenderer.render(model, builder().routines(CodeMode.SIGNATURES).annotations(true).build())).isEqualTo("""
             -- @table
             CREATE FUNCTION app.rows(a integer) RETURNS SETOF integer LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
 
             CREATE FUNCTION app.rows(a text) RETURNS SETOF integer LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;
             """);
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(first)), RenderOptions.builder().routines(CodeMode.SIGNATURES).annotations(true).build()))
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(first)), builder().routines(CodeMode.SIGNATURES).annotations(true).build()))
             .doesNotContain("@table");
     }
 
@@ -190,11 +190,11 @@ class PostgresRendererTest
     {
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(setReturning(TEXT, 5), setReturning(INTEGER, 3), totalsView(), totalsOf(), amount()));
 
-        String rendered = SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).columnAnnotations(true).build());
+        String rendered = SchemaRenderer.render(model, builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).columnAnnotations(true).build());
 
         assertThat(rendered).doesNotContain("@table", "@not-generated").contains("-- @column total app.amount\nCREATE VIEW app.totals AS");
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(setReturning(TEXT, 5), setReturning(INTEGER, 3))),
-            RenderOptions.builder().routines(CodeMode.SIGNATURES).build())).doesNotContain("--");
+            builder().routines(CodeMode.SIGNATURES).build())).doesNotContain("--");
     }
 
     @Test
@@ -202,7 +202,7 @@ class PostgresRendererTest
     {
         Domain unselected = new Domain(name("app", "amount"), INTEGER, null, false, List.of(), null, "an amount", true, List.of());
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(totalsView(), totalsOf(), unselected));
-        RenderOptions.Builder withoutViews = RenderOptions.builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).annotations(true);
+        RenderOptions.Builder withoutViews = builder().views(CodeMode.NONE).routines(CodeMode.SIGNATURES).annotations(true);
 
         assertThat(SchemaRenderer.render(model, withoutViews.dependencies(DependencyRenderMode.RENDER).build())).contains("CREATE DOMAIN app.amount AS integer;", "CREATE VIEW app.totals");
         assertThat(SchemaRenderer.render(model, withoutViews.dependencies(DependencyRenderMode.SKIP).build()))
@@ -217,7 +217,7 @@ class PostgresRendererTest
             .containsExactly(
                 new SchemaRenderException.MissingDependency(totalsOf(), totalsOf().dependsOn().getFirst()),
                 new SchemaRenderException.MissingDependency(totalsView(), totalsView().dependsOn().getFirst()));
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(amount(), totalsView())), RenderOptions.builder()
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(amount(), totalsView())), builder()
             .dependencies(DependencyRenderMode.FAIL).build())).contains("CREATE VIEW app.totals");
     }
 
@@ -245,16 +245,16 @@ class PostgresRendererTest
         View view = new View(name("app", "v"), false, List.of(column("a", AMOUNT, null)), "SELECT 1", List.of(), null, false,
             List.of(new Reference(ObjectKind.DOMAIN, AMOUNT.name(), Reference.Reason.COLUMN_TYPE)), null, null);
 
-        assertThatThrownBy(() -> SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.defaults()))
+        assertThatThrownBy(() -> SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), defaults()))
             .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The view app.v depends on the domain app.amount, which the model does not hold. Load the model with the dependency mode load, or render it with"
                 + " the dependency mode skip")
             .asInstanceOf(InstanceOfAssertFactories.throwable(SchemaRenderException.class))
             .extracting(SchemaRenderException::missingDependencies, InstanceOfAssertFactories.list(SchemaRenderException.MissingDependency.class))
             .containsExactly(new SchemaRenderException.MissingDependency(view, view.dependsOn().getFirst()));
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().dependencies(DependencyRenderMode.SKIP).build()))
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), builder().dependencies(DependencyRenderMode.SKIP).build()))
             .isEqualTo("CREATE VIEW app.v AS\nSELECT 1;\n");
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().views(CodeMode.NONE).build())).isEmpty();
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), builder().views(CodeMode.NONE).build())).isEmpty();
     }
 
     @Test
@@ -266,9 +266,9 @@ class PostgresRendererTest
             List.of(new Reference(ObjectKind.DOMAIN, zBase.name(), Reference.Reason.BASE_TYPE)));
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app"), aDerived, zBase));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.defaults()))
+        assertThat(SchemaRenderer.render(model, defaults()))
             .isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\n\nCREATE DOMAIN app.z_base AS integer;\n\nCREATE DOMAIN app.a_derived AS app.z_base;\n");
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().order(RenderOrder.CANONICAL).build()))
+        assertThat(SchemaRenderer.render(model, builder().order(RenderOrder.CANONICAL).build()))
             .isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\n\nCREATE DOMAIN app.a_derived AS app.z_base;\n\nCREATE DOMAIN app.z_base AS integer;\n");
     }
 
@@ -283,10 +283,10 @@ class PostgresRendererTest
 
         LoadEdges.Key key = LoadEdges.Key.of(Dialect.POSTGRESQL, Reference.to(ofInteger, Reference.Reason.ROUTINE_USAGE));
         assertThat(key).isEqualTo(LoadEdges.Key.of(Dialect.POSTGRESQL, ofInteger)).isNotEqualTo(LoadEdges.Key.of(Dialect.POSTGRESQL, ofText));
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build()).lines().filter(line -> !line.isEmpty())
+        assertThat(SchemaRenderer.render(model, builder().routines(CodeMode.SIGNATURES).build()).lines().filter(line -> !line.isEmpty())
             .map(line -> line.substring(0, line.indexOf(')') + 1)))
             .containsExactly("CREATE FUNCTION app.rows(a integer)", "CREATE FUNCTION app.a()", "CREATE FUNCTION app.rows(a text)");
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).order(RenderOrder.CANONICAL).build()).lines()
+        assertThat(SchemaRenderer.render(model, builder().routines(CodeMode.SIGNATURES).order(RenderOrder.CANONICAL).build()).lines()
             .filter(line -> !line.isEmpty()).map(line -> line.substring(0, line.indexOf(')') + 1)))
             .containsExactly("CREATE FUNCTION app.a()", "CREATE FUNCTION app.rows(a integer)", "CREATE FUNCTION app.rows(a text)");
     }
@@ -303,7 +303,7 @@ class PostgresRendererTest
             null, null)), List.of(new Reference(ObjectKind.SEQUENCE, sequence.name(), Reference.Reason.VIEW_USAGE)));
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(owner, second, sequence, first));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.defaults()).lines().filter(line -> line.startsWith("CREATE")).map(line -> line.substring(0, line.indexOf(" (") < 0 ? line.length()
+        assertThat(SchemaRenderer.render(model, defaults()).lines().filter(line -> line.startsWith("CREATE")).map(line -> line.substring(0, line.indexOf(" (") < 0 ? line.length()
             : line.indexOf(" ("))))
             .containsExactly("CREATE SEQUENCE app.z_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;", "CREATE TABLE app.first", "CREATE TABLE app.second",
                 "CREATE TABLE app.z");
@@ -319,7 +319,7 @@ class PostgresRendererTest
             List.of());
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(rule, trigger, table));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).isEqualTo("""
+        assertThat(SchemaRenderer.render(model, defaults())).isEqualTo("""
             CREATE TABLE app.t ();
 
             CREATE TRIGGER touch BEFORE UPDATE ON app.t FOR EACH ROW EXECUTE FUNCTION app.f();
@@ -330,7 +330,16 @@ class PostgresRendererTest
                 ON DELETE TO app.t DO INSTEAD NOTHING;
             ALTER TABLE app.t DISABLE RULE keep;
             """);
-        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(rule, trigger)), RenderOptions.defaults())).isEmpty();
+        // Without its table in the model, as in a file of only the triggers and rules that loads after the rest.
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(rule, trigger)), defaults())).isEqualTo("""
+            CREATE TRIGGER touch BEFORE UPDATE ON app.t FOR EACH ROW EXECUTE FUNCTION app.f();
+            ALTER TABLE app.t ENABLE REPLICA TRIGGER touch;
+            COMMENT ON TRIGGER touch ON app.t IS 'keeps it fresh';
+
+            CREATE RULE keep AS
+                ON DELETE TO app.t DO INSTEAD NOTHING;
+            ALTER TABLE app.t DISABLE RULE keep;
+            """);
     }
 
     @Test
@@ -343,7 +352,7 @@ class PostgresRendererTest
             List.of(new CatalogOption("host", "db.example"), new CatalogOption("Port", "5432")), "the server", false, List.of());
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(server, wrapper, extension, schema("app")));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).isEqualTo("""
+        assertThat(SchemaRenderer.render(model, defaults())).isEqualTo("""
             CREATE SCHEMA IF NOT EXISTS app;
 
             CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA app;
@@ -353,7 +362,7 @@ class PostgresRendererTest
             CREATE SERVER "Dummy Server" VERSION '1' FOREIGN DATA WRAPPER dummy;
             COMMENT ON SERVER "Dummy Server" IS 'the server';
             """);
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().foreignServerOptions(true).extensionVersions(true).build()))
+        assertThat(SchemaRenderer.render(model, builder().foreignServerOptions(true).extensionVersions(true).build()))
             .contains("CREATE SERVER \"Dummy Server\" VERSION '1' FOREIGN DATA WRAPPER dummy OPTIONS (host 'db.example', \"Port\" '5432');",
                 "CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA app VERSION '1.6';");
     }
@@ -369,9 +378,9 @@ class PostgresRendererTest
             new DataType("bigint", name("pg_catalog", "int8"), false, null), false, null, null, 1, aggregate, null, null, null, null, null, false, List.of(), null, null);
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(ranked));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).isEqualTo("CREATE AGGREGATE app.ranked(VARIADIC \"any\" ORDER BY VARIADIC \"any\")"
+        assertThat(SchemaRenderer.render(model, defaults())).isEqualTo("CREATE AGGREGATE app.ranked(VARIADIC \"any\" ORDER BY VARIADIC \"any\")"
             + " (SFUNC = pg_catalog.ordered_set_transition_multi, STYPE = internal, FINALFUNC = pg_catalog.rank_final, FINALFUNC_EXTRA, PARALLEL = SAFE, HYPOTHETICAL);\n");
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().fullAggregates(false).build())).isEqualTo("CREATE AGGREGATE app.ranked(VARIADIC \"any\")"
+        assertThat(SchemaRenderer.render(model, builder().fullAggregates(false).build())).isEqualTo("CREATE AGGREGATE app.ranked(VARIADIC \"any\")"
             + " (SFUNC = pg_catalog.ordered_set_transition_multi, STYPE = internal, FINALFUNC = pg_catalog.rank_final);\n");
     }
 
@@ -382,21 +391,105 @@ class PostgresRendererTest
             List.of(new CatalogOption("security_barrier", "true")), View.CheckOption.LOCAL);
         Sequence sequence = new Sequence(name("app", "s"), INTEGER, 1, 1, 1, 10, false, List.of(), null, false, List.of(), 5, null);
         Column identity = new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.ALWAYS, Column.Generation.NONE, true, null, null, null,
-            new Column.IdentitySequence(name("app", "t_id_seq"), 100, 2, 1, 1000, 7, true), true, null);
+            new Column.IdentitySequence(name("app", "t_id_seq"), 100, 2, 1, 1000, 7, true, INTEGER), true, null);
         Table table = table("t", List.of(identity), List.of());
         Table typed = new Table(name("app", "typed"), Table.Type.ORDINARY, false, false, null, null, null, List.of(column("a", INTEGER, null)), List.of(), List.of(), List.of(), null,
-            false, List.of(), null, null, List.of(), name("app", "pair"));
+            false, List.of(), null, null, List.of(), name("app", "pair"), List.of());
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view, sequence, table, typed));
 
-        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).contains(
+        assertThat(SchemaRenderer.render(model, defaults())).contains(
             "CREATE VIEW app.v WITH (security_barrier='true') AS\nSELECT 1 AS a\n  WITH LOCAL CHECK OPTION;",
             "CREATE SEQUENCE app.s AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 10 CACHE 5;",
             "id integer GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME app.t_id_seq START WITH 100 INCREMENT BY 2 MINVALUE 1 MAXVALUE 1000 CACHE 7 CYCLE) NOT NULL",
             "CREATE TABLE app.typed OF app.pair;");
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).build())).contains("CREATE VIEW app.v WITH (security_barrier='true') AS\n")
+        assertThat(SchemaRenderer.render(model, builder().views(CodeMode.SIGNATURES).build())).contains("CREATE VIEW app.v WITH (security_barrier='true') AS\n")
             .doesNotContain("CHECK OPTION");
-        assertThat(SchemaRenderer.render(model, RenderOptions.builder().viewOptions(false).sequenceOptions(false).typedTables(false).build())).contains(
+        assertThat(SchemaRenderer.render(model, builder().viewOptions(false).sequenceOptions(false).typedTables(false).build())).contains(
             "CREATE VIEW app.v AS\nSELECT 1 AS a;", "MAXVALUE 10;", "id integer GENERATED ALWAYS AS IDENTITY NOT NULL", "CREATE TABLE app.typed (\n  a integer\n);");
+    }
+
+    /** The default options without the session preamble, which most of these files leave out to stay short. */
+    private static RenderOptions defaults()
+    {
+        return builder().build();
+    }
+
+    private static RenderOptions.Builder builder()
+    {
+        return RenderOptions.builder().sessionPreamble(false);
+    }
+
+    @Test
+    void theFileStartsWithTheSessionSettingsAndTheSearchPathOfTheLoad()
+    {
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app")), "\"$user\", public");
+
+        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).isEqualTo("""
+            SET check_function_bodies = off;
+            SET client_min_messages = warning;
+            SET search_path = "$user", public;
+
+            CREATE SCHEMA IF NOT EXISTS app;
+            """);
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app")), ""), RenderOptions.defaults()))
+            .contains("SET search_path = '';");
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(), "public"), RenderOptions.defaults())).isEmpty();
+    }
+
+    @Test
+    void constraintsThatACreateTableWouldChangeOrThatTablesNeedOfEachOtherComeAfterTheTables()
+    {
+        Table.Constraint primaryKey = constraint("p_pkey", Table.ConstraintType.PRIMARY_KEY, "PRIMARY KEY (id)", null, true, true);
+        Table.Constraint duplicate = constraint("p_dup", Table.ConstraintType.UNIQUE, "UNIQUE (id)", null, true, true);
+        Table.Constraint notValid = constraint("p_check", Table.ConstraintType.CHECK, "CHECK ((id > 0)) NOT VALID", null, true, false);
+        Table parent = new Table(name("app", "p"), Table.Type.ORDINARY, false, false, null, null, null,
+            List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true, null, null, null)),
+            List.of(primaryKey, duplicate, notValid), List.of(), List.of(), null, false, List.of(), null, null, List.of());
+        Table child = new Table(name("app", "c"), Table.Type.ORDINARY, false, false, null, null, null,
+            List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true, null, null, null, null, false, null),
+                column("extra", INTEGER, null)),
+            List.of(constraint("p_check", Table.ConstraintType.CHECK, "CHECK ((id > 0)) NOT VALID", null, false, false)), List.of(), List.of(parent.name()), null, false,
+            List.of(new Reference(ObjectKind.TABLE, parent.name(), Reference.Reason.INHERITANCE)), null, null, List.of());
+        Table referencing = new Table(name("app", "r"), Table.Type.ORDINARY, false, false, null, null, null, List.of(column("pid", INTEGER, null)),
+            List.of(constraint("r_p_fkey", Table.ConstraintType.FOREIGN_KEY, "FOREIGN KEY (pid) REFERENCES app.p(id)", parent.name(), true, true)), List.of(), List.of(), null,
+            false, List.of(new Reference(ObjectKind.TABLE, parent.name(), Reference.Reason.FOREIGN_KEY)), null, null, List.of());
+        Sequence sequence = new Sequence(name("app", "r_pid_seq"), INTEGER, 1, 1, 1, 2147483647, false, List.of(), null, false, List.of(), 1,
+            new Sequence.OwnedBy(referencing.name(), new Identifier("pid", "pid")));
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(referencing, sequence, child, parent));
+
+        assertThat(SchemaRenderer.render(model, defaults())).isEqualTo("""
+            CREATE SEQUENCE app.r_pid_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
+
+            CREATE TABLE app.p (
+              id integer NOT NULL,
+              CONSTRAINT p_pkey PRIMARY KEY (id)
+            );
+
+            CREATE TABLE app.c (
+              extra integer
+            ) INHERITS (app.p);
+
+            CREATE TABLE app.r (
+              pid integer
+            );
+
+            ALTER TABLE app.p ADD CONSTRAINT p_check CHECK ((id > 0)) NOT VALID;
+
+            ALTER TABLE app.p ADD CONSTRAINT p_dup UNIQUE (id);
+
+            ALTER TABLE app.r ADD CONSTRAINT r_p_fkey FOREIGN KEY (pid) REFERENCES app.p(id);
+
+            ALTER SEQUENCE app.r_pid_seq OWNED BY app.r.pid;
+            """);
+        assertThat(SchemaRenderer.render(model, builder().separateConstraints(false).inheritedColumns(true).sequenceOptions(false).order(RenderOrder.CANONICAL).build()))
+            .contains("  CONSTRAINT p_dup UNIQUE (id),\n  CONSTRAINT p_check CHECK ((id > 0)) NOT VALID\n);", "CREATE TABLE app.c (\n  id integer NOT NULL,\n  extra integer,",
+                "  CONSTRAINT r_p_fkey FOREIGN KEY (pid) REFERENCES app.p(id)\n);")
+            .doesNotContain("ALTER");
+    }
+
+    private static Table.Constraint constraint(String name, Table.ConstraintType type, String definition, @Nullable ObjectName referenced, boolean local, boolean validated)
+    {
+        return new Table.Constraint(new Identifier(name, name), type, definition, referenced, referenced == null ? null : referenced.sql(), null, 1, false, local, validated, false);
     }
 
     private static Table table(String name, List<Column> columns, List<Reference> dependsOn)

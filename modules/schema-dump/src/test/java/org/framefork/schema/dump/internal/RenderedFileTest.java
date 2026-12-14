@@ -50,7 +50,7 @@ class RenderedFileTest
         assertThat(RenderedFile.sorted(objects, RenderOrder.CANONICAL)).extracting(RenderedObject::name).containsExactlyElementsOf(names(StatementKind.SCHEMA,
             StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.SEQUENCE, StatementKind.TABLE, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW,
             StatementKind.MATERIALIZED_VIEW, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER, StatementKind.TRIGGER,
-            StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.GRANT));
+            StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.INDEX, StatementKind.GRANT));
     }
 
     /** Two statements of every kind, {@code a_<kind>} and {@code b_<kind>}, in the schema {@code app}, those of another object belonging to {@code app.t}. */
@@ -190,7 +190,7 @@ class RenderedFileTest
         List<RenderedObject> objects = everyKind();
         objects.add(RenderedObject.table("other", "a_table", "CREATE TABLE c"));
         List<String> expected = new ArrayList<>(names(StatementKind.SCHEMA, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER,
-            StatementKind.SEQUENCE, StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.TABLE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY,
+            StatementKind.SEQUENCE, StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.TABLE, StatementKind.CONSTRAINT, StatementKind.INDEX, StatementKind.FOREIGN_KEY,
             StatementKind.SEQUENCE_OWNER, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW, StatementKind.MATERIALIZED_VIEW, StatementKind.TRIGGER,
             StatementKind.RULE, StatementKind.GRANT).stream().map(name -> "app." + name).toList());
         expected.add(expected.indexOf("app.b_table") + 1, "other.a_table");
@@ -238,7 +238,7 @@ class RenderedFileTest
         assertThatThrownBy(() -> RenderedFile.join(objects, RenderOrder.LOAD))
             .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The objects of the file need each other in a cycle, which the render order load cannot write: the function app.b(), which needs the view app.c,"
-                + " which needs the view app.a, which needs the function app.b(). Leave one of them out, or use the render order canonical");
+                + " which needs the view app.a, which needs the function app.b(). Leave one of them out of the load, with the excludes or the kinds");
         assertThat(RenderedFile.join(objects, RenderOrder.CANONICAL)).startsWith("CREATE TABLE app.t;\n\nCREATE FUNCTION app.b();\n\nCREATE VIEW app.a;");
     }
 
@@ -249,7 +249,8 @@ class RenderedFileTest
         List<StatementKind> modelKinds = Arrays.stream(ObjectKind.values()).map(StatementKind::of).toList();
         assertThat(Arrays.asList(StatementKind.values()).subList(0, modelKinds.size())).isEqualTo(modelKinds);
         assertThat(Arrays.stream(StatementKind.values()).filter(StatementKind::ownedByAnother).toList())
-            .containsExactly(StatementKind.TRIGGER, StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.GRANT);
+            .containsExactly(StatementKind.TRIGGER, StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.INDEX,
+                StatementKind.GRANT);
     }
 
     @Test

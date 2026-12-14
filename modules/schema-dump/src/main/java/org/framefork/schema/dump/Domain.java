@@ -36,9 +36,17 @@ public record Domain(ObjectName name, DataType baseType, @Nullable String collat
      * A check constraint of a domain.
      *
      * @param name the constraint's name
-     * @param definition the constraint as the database prints it, such as {@code CHECK ((VALUE > 0))}
+     * @param definition the constraint as the database prints it, such as {@code CHECK ((VALUE > 0))}, with {@code NOT VALID} at the end when it is not
+     *     validated
+     * @param validated whether the database checked it against the values; false for one added {@code NOT VALID}
      */
-    public record Check(Identifier name, String definition)
+    public record Check(Identifier name, String definition, boolean validated)
     {
+
+        /** A validated check. */
+        public Check(Identifier name, String definition)
+        {
+            this(name, definition, true);
+        }
     }
 }

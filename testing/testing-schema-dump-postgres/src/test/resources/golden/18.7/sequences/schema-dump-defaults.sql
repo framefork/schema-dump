@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
@@ -98,3 +102,19 @@ CREATE TABLE app_reporting.serials (
   id integer NOT NULL DEFAULT nextval('app_reporting.serials_id_seq'::regclass),
   CONSTRAINT serials_pkey PRIMARY KEY (id)
 );
+
+ALTER SEQUENCE app."MixedSerial_Id_seq" OWNED BY app."MixedSerial"."Id";
+
+ALTER SEQUENCE app.own_seq OWNED BY app.own.id;
+
+ALTER SEQUENCE app.renamed_before_id_seq OWNED BY app.renamed_after.id;
+
+ALTER SEQUENCE app.serial_and_identity_number_seq OWNED BY app.serial_and_identity.number;
+
+ALTER SEQUENCE app.serials_big_seq OWNED BY app.serials.big;
+
+ALTER SEQUENCE app.serials_id_seq OWNED BY app.serials.id;
+
+ALTER SEQUENCE app.serials_small_seq OWNED BY app.serials.small;
+
+ALTER SEQUENCE app_reporting.serials_id_seq OWNED BY app_reporting.serials.id;

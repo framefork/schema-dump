@@ -112,7 +112,9 @@ abstract class MySqlGoldenSuite
     static RenderOptions.Builder render(CodeMode views, CodeMode routines)
     {
         return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
-            .foreignServerOptions(false).extensionVersions(false).views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
+            .foreignServerOptions(false).extensionVersions(false).sessionPreamble(false)
+            .separateConstraints(false).inheritedColumns(true).foreignTableOptions(false).systemObjects(true)
+            .views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
             .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }
 

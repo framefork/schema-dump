@@ -64,5 +64,9 @@ public record Reference(ObjectKind kind, ObjectName name, List<DataType> argumen
         OWNED_BY,
         /** The object uses an object that an extension owns; the reference points to the extension, which creates it. */
         EXTENSION_MEMBER,
+        /** A foreign table reads from the foreign server, or a server uses the foreign-data wrapper. */
+        SERVER_USAGE,
+        /** The object belongs to the extension, which creates it: the model holds it only as a dependency, or with the load option to read such objects. */
+        EXTENSION_OBJECT,
     }
 }

@@ -28,7 +28,13 @@ class SchemaRendererTest
 
         SchemaRenderer.render(model, RenderOptions.defaults(), file);
 
-        assertThat(file).content().isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\nCOMMENT ON SCHEMA app IS 'the app';\n");
+        assertThat(file).content().isEqualTo("""
+            SET check_function_bodies = off;
+            SET client_min_messages = warning;
+
+            CREATE SCHEMA IF NOT EXISTS app;
+            COMMENT ON SCHEMA app IS 'the app';
+            """);
         assertThat(tempDir.resolve("src/main/sql/.schema.sql.partial")).doesNotExist();
     }
 

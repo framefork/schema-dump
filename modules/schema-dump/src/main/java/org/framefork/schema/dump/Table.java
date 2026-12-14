@@ -31,10 +31,12 @@ import org.jspecify.annotations.Nullable;
  * @param options the other options that {@link #showCreate()} has after the closing parenthesis of its columns, in their order; empty on PostgreSQL. The list
  *     is best-effort: it leaves out the options in version comments, such as {@code /*!50100 TABLESPACE `t` *}{@code /}.
  * @param ofType the composite type of a PostgreSQL typed table, created with {@code OF}, which gives it its columns; null for any other table
+ * @param foreignOptions the options of a PostgreSQL foreign table, such as the {@code table_name} it reads, in their order; empty for any other table. The
+ *     options of its columns are not loaded.
  */
 public record Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
     List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
-    @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType) implements DatabaseObject
+    @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType, List<CatalogOption> foreignOptions) implements DatabaseObject
 {
 
     /** A table that is not a typed table. */
@@ -43,7 +45,7 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
         @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options)
     {
         this(name, type, unlogged, partition, partitionBound, partitionKey, server, columns, constraints, indexes, parents, comment, dependency, dependsOn, showCreate, autoIncrement,
-            options, null);
+            options, null, List.of());
     }
 
     public Table
@@ -54,6 +56,7 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
         parents = List.copyOf(parents);
         dependsOn = List.copyOf(dependsOn);
         options = List.copyOf(options);
+        foreignOptions = List.copyOf(foreignOptions);
     }
 
     @Override
@@ -95,10 +98,24 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
      * @param local whether the table defines the constraint itself, and not only inherits it from a parent
      * @param validated whether the database checked it against the rows; false for one added {@code NOT VALID}
      * @param fromParentTable whether the database made it when the table became a partition, out of a constraint of the partitioned table
+     * @param dependsOn the objects that the constraint uses, such as the functions of a check or the table a foreign key references, as
+     *     {@link DatabaseObject#dependsOn()} records them; its table's {@code dependsOn} holds them too
      */
     public record Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-        @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable)
+        @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable, List<Reference> dependsOn)
     {
+
+        public Constraint
+        {
+            dependsOn = List.copyOf(dependsOn);
+        }
+
+        /** A constraint that uses no object besides its table. */
+        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
+            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable)
+        {
+            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, local, validated, fromParentTable, List.of());
+        }
 
         /** A constraint that the table defines itself and the database validated. */
         public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,

@@ -36,6 +36,11 @@ public final class RenderOptions
     private final boolean notNullConstraints;
     private final boolean foreignServerOptions;
     private final boolean extensionVersions;
+    private final boolean sessionPreamble;
+    private final boolean separateConstraints;
+    private final boolean inheritedColumns;
+    private final boolean foreignTableOptions;
+    private final boolean systemObjects;
 
     private RenderOptions(Builder builder)
     {
@@ -57,6 +62,11 @@ public final class RenderOptions
         this.notNullConstraints = builder.notNullConstraints;
         this.foreignServerOptions = builder.foreignServerOptions;
         this.extensionVersions = builder.extensionVersions;
+        this.sessionPreamble = builder.sessionPreamble;
+        this.separateConstraints = builder.separateConstraints;
+        this.inheritedColumns = builder.inheritedColumns;
+        this.foreignTableOptions = builder.foreignTableOptions;
+        this.systemObjects = builder.systemObjects;
     }
 
     /**
@@ -218,6 +228,60 @@ public final class RenderOptions
         return extensionVersions;
     }
 
+    /**
+     * Whether a PostgreSQL file starts with the session settings it loads with: {@code check_function_bodies} off, so a function body may use what
+     * comes later in the file, {@code client_min_messages} at {@code warning}, and the {@code search_path} of the session that loaded the model, which its
+     * expressions assume. On by default.
+     */
+    public boolean sessionPreamble()
+    {
+        return sessionPreamble;
+    }
+
+    /**
+     * Whether a PostgreSQL file adds some constraints and indexes after their own tables, as {@code ALTER TABLE}, {@code ALTER DOMAIN} or
+     * {@code CREATE INDEX} statements: the foreign keys, so that tables that reference each other load, the constraints added {@code NOT VALID} or
+     * {@code NOT ENFORCED}, which a {@code CREATE} statement would validate, the unique constraints that duplicate an earlier one, which a
+     * {@code CREATE TABLE} would drop, and the indexes and checks that need their own table, such as through a function that takes its rows. Each comes
+     * after the objects it needs, not after every table of the file. What a partition gets from such a constraint or index of its partitioned table is left
+     * out, as that one's statement gives it to the partitions. Off, they stand in their table's or domain's statement, and a file in the order
+     * {@link RenderOrder#LOAD} may not load: a foreign key does not order its table after the one it references, so a foreign key to a table that comes
+     * later in the file, such as one of another schema or of a cycle, fails. On by default.
+     */
+    public boolean separateConstraints()
+    {
+        return separateConstraints;
+    }
+
+    /**
+     * Whether a PostgreSQL table that inherits from others states the columns and constraints it inherits too. Off by default: it states only its own,
+     * {@code INHERITS} gives it the others, and an {@code ALTER COLUMN} after it sets what it changes on an inherited column, such as a {@code NOT NULL} or a
+     * default that its parents do not have. A partition states every column either way; off, it leaves out the identity of a column, which attaching it
+     * to its partitioned table gives it.
+     */
+    public boolean inheritedColumns()
+    {
+        return inheritedColumns;
+    }
+
+    /**
+     * Whether a PostgreSQL foreign table states its options, such as the {@code table_name} it reads. On by default. The options of its columns, such
+     * as {@code column_name}, are not loaded, so no file states them.
+     */
+    public boolean foreignTableOptions()
+    {
+        return foreignTableOptions;
+    }
+
+    /**
+     * Whether the file holds the dependency objects of {@code pg_catalog} and {@code information_schema}, such as the domain
+     * {@code information_schema.cardinal_number}, which every PostgreSQL database has. Off by default.
+     */
+    public boolean systemObjects()
+    {
+        return systemObjects;
+    }
+
     @Override
     public String toString()
     {
@@ -225,7 +289,8 @@ public final class RenderOptions
             + ", dependencies=" + dependencies + ", stripAutoIncrement=" + stripAutoIncrement + ", stripTableOptions=" + stripTableOptions + ", definer=" + definer
             + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + ", fullAggregates=" + fullAggregates + ", viewOptions=" + viewOptions
             + ", sequenceOptions=" + sequenceOptions + ", typedTables=" + typedTables + ", notNullConstraints=" + notNullConstraints + ", foreignServerOptions="
-            + foreignServerOptions + ", extensionVersions=" + extensionVersions + "]";
+            + foreignServerOptions + ", extensionVersions=" + extensionVersions + ", sessionPreamble=" + sessionPreamble + ", separateConstraints=" + separateConstraints
+            + ", inheritedColumns=" + inheritedColumns + ", foreignTableOptions=" + foreignTableOptions + ", systemObjects=" + systemObjects + "]";
     }
 
     /** Builds {@link RenderOptions}. */
@@ -250,6 +315,11 @@ public final class RenderOptions
         private boolean notNullConstraints = true;
         private boolean foreignServerOptions;
         private boolean extensionVersions;
+        private boolean sessionPreamble = true;
+        private boolean separateConstraints = true;
+        private boolean inheritedColumns;
+        private boolean foreignTableOptions = true;
+        private boolean systemObjects;
 
         private Builder()
         {
@@ -364,6 +434,36 @@ public final class RenderOptions
         public Builder extensionVersions(boolean extensionVersions)
         {
             this.extensionVersions = extensionVersions;
+            return this;
+        }
+
+        public Builder sessionPreamble(boolean sessionPreamble)
+        {
+            this.sessionPreamble = sessionPreamble;
+            return this;
+        }
+
+        public Builder separateConstraints(boolean separateConstraints)
+        {
+            this.separateConstraints = separateConstraints;
+            return this;
+        }
+
+        public Builder inheritedColumns(boolean inheritedColumns)
+        {
+            this.inheritedColumns = inheritedColumns;
+            return this;
+        }
+
+        public Builder foreignTableOptions(boolean foreignTableOptions)
+        {
+            this.foreignTableOptions = foreignTableOptions;
+            return this;
+        }
+
+        public Builder systemObjects(boolean systemObjects)
+        {
+            this.systemObjects = systemObjects;
             return this;
         }
 

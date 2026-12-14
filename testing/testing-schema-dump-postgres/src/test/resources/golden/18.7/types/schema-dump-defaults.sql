@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
@@ -5,11 +9,6 @@ CREATE SCHEMA IF NOT EXISTS app_reporting;
 CREATE SEQUENCE app.counter AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
 CREATE TYPE app."Mixed Enum" AS ENUM ('x');
-
-CREATE TYPE app."Mixed Type" AS (
-  "A" app."Mixed Enum",
-  "B c" app."Mixed Domain"[]
-);
 
 CREATE TYPE app._odd AS ENUM ('x');
 
@@ -40,6 +39,11 @@ COMMENT ON TYPE app.state IS 'it''s; the state';
 CREATE TYPE app_reporting.state AS ENUM ('other');
 
 CREATE DOMAIN app."Mixed Domain" AS app."Mixed Enum";
+
+CREATE TYPE app."Mixed Type" AS (
+  "A" app."Mixed Enum",
+  "B c" app."Mixed Domain"[]
+);
 
 CREATE DOMAIN app._odd_domain AS integer;
 
@@ -94,7 +98,6 @@ CREATE DOMAIN app.over_enum AS app.state
 CREATE DOMAIN app.over_enums AS app.state[];
 
 CREATE DOMAIN app.over_over_checked AS app.over_checked
-  CONSTRAINT w CHECK (((VALUE)::numeric <> (4)::numeric)) NOT VALID
   CONSTRAINT x CHECK (((VALUE)::numeric <> (3)::numeric))
   DEFAULT 4;
 
@@ -148,11 +151,6 @@ CREATE TYPE app_reporting.place AS (
 
 CREATE DOMAIN elsewhere.over_number AS elsewhere.number;
 
-CREATE DOMAIN information_schema.cardinal_number AS integer
-  CONSTRAINT cardinal_number_domain_check CHECK ((VALUE >= 0));
-
-CREATE DOMAIN information_schema.sql_identifier AS name;
-
 CREATE TABLE app._odd_table (
   id integer
 );
@@ -164,6 +162,10 @@ CREATE TABLE app.customer (
   CONSTRAINT customer_pkey PRIMARY KEY (id)
 );
 
+CREATE TABLE app.odd_table (
+  id integer
+);
+
 CREATE TABLE app.odd_arrays (
   odd app.odd[],
   _odd app._odd[],
@@ -171,10 +173,6 @@ CREATE TABLE app.odd_arrays (
   odd_domain app.odd_domain[],
   odd_table app.odd_table[],
   odds app.odds
-);
-
-CREATE TABLE app.odd_table (
-  id integer
 );
 
 CREATE TABLE app.parted (
@@ -258,6 +256,8 @@ CREATE TABLE app_reporting.summary (
 );
 CREATE INDEX same ON app_reporting.summary USING btree (id);
 CREATE INDEX summary_states ON app_reporting.summary USING gin (states);
+
+ALTER DOMAIN app.over_over_checked ADD CONSTRAINT w CHECK (((VALUE)::numeric <> (4)::numeric)) NOT VALID;
 
 CREATE VIEW app.odd_arrays_view AS
  SELECT odd,

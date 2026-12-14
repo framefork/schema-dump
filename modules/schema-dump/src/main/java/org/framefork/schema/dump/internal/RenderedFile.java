@@ -76,6 +76,18 @@ public final class RenderedFile
      */
     public static String join(Collection<RenderedObject> objects, RenderOrder order)
     {
+        return join(objects, order, List.of());
+    }
+
+    /**
+     * The file's content, as {@link #join(Collection, RenderOrder)}, after a block of session statements, such as {@code SET search_path = …}, one per line, each
+     * followed by {@code ;}, and a blank line.
+     *
+     * @param preamble the statements, without their terminating {@code ;}
+     * @return the content, or the empty string when there are no objects, also with a preamble
+     */
+    public static String join(Collection<RenderedObject> objects, RenderOrder order, List<String> preamble)
+    {
         List<RenderedObject> sorted = sorted(objects, order);
         List<String> parts = new ArrayList<>(sorted.size());
         for (RenderedObject object : sorted) {
@@ -86,7 +98,11 @@ public final class RenderedFile
             part.append(object.statement()).append(TERMINATOR);
             parts.add(part.toString());
         }
-        return parts.isEmpty() ? "" : String.join(SEPARATOR, parts) + "\n";
+        if (parts.isEmpty()) {
+            return "";
+        }
+        String head = preamble.stream().map(statement -> statement + TERMINATOR + "\n").collect(Collectors.joining());
+        return (head.isEmpty() ? "" : head + "\n") + String.join(SEPARATOR, parts) + "\n";
     }
 
     /**
@@ -171,7 +187,7 @@ public final class RenderedFile
         cycle.add(at);
         return "The objects of the file need each other in a cycle, which the render order load cannot write: "
             + cycle.stream().map(RenderedObject.Id::toString).collect(Collectors.joining(", which needs the ", "the ", ""))
-            + ". Leave one of them out, or use the render order canonical";
+            + ". Leave one of them out of the load, with the excludes or the kinds";
     }
 
     /** Compares by Unicode code point, where {@link String#compareTo} compares UTF-16 units, which orders some characters differently. */

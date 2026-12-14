@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
@@ -16,15 +20,9 @@ CREATE TYPE app.language AS (
 
 CREATE TYPE app.odd AS ENUM ('b');
 
-CREATE TYPE app.reported AS RANGE (SUBTYPE = app.required, MULTIRANGE_TYPE_NAME = app_reporting.reported_multi);
-
 CREATE TYPE app.span AS RANGE (SUBTYPE = double precision, MULTIRANGE_TYPE_NAME = app.spans);
 
 CREATE TYPE app.state AS ENUM ('new', 'paid');
-
-CREATE TYPE app.with_view AS (
-  v app.customer_view
-);
 
 CREATE TYPE app_reporting.ids AS RANGE (SUBTYPE = bigint, MULTIRANGE_TYPE_NAME = app_reporting.ids_multirange);
 
@@ -32,6 +30,8 @@ CREATE DOMAIN app.amount AS integer
   CONSTRAINT amount_check CHECK ((VALUE > 0));
 
 CREATE DOMAIN app.required AS numeric(8,3) NOT NULL;
+
+CREATE TYPE app.reported AS RANGE (SUBTYPE = app.required, MULTIRANGE_TYPE_NAME = app_reporting.reported_multi);
 
 CREATE DOMAIN app.texts AS character varying(4)[];
 
@@ -81,11 +81,6 @@ CREATE TABLE app.customer (
   CONSTRAINT customer_pkey PRIMARY KEY (id)
 );
 
-CREATE TABLE app.has_view (
-  v app.customer_view,
-  vs app.customer_view[]
-);
-
 CREATE TABLE app.scalar_too (
   i integer
 );
@@ -103,6 +98,8 @@ CREATE TABLE elsewhere.place (
   matrix integer[][],
   required app.required
 );
+
+ALTER SEQUENCE app.customer_id_seq OWNED BY app.customer.id;
 
 CREATE FUNCTION app."Mixed Case"("A b" integer, "c,(" text) RETURNS integer
  LANGUAGE sql
@@ -166,10 +163,6 @@ SELECT '$'
 CREATE FUNCTION app.customers(a app.state) RETURNS SETOF app.customer
  LANGUAGE sql
 AS $function$SELECT * FROM app.customer$function$;
-
-CREATE FUNCTION app.customers_stored() RETURNS SETOF app.customer_stored
- LANGUAGE sql
-AS $function$SELECT * FROM app.customer_stored$function$;
 
 CREATE FUNCTION app.defaults(a integer DEFAULT 5, b text DEFAULT 'x, y) DEFAULT'::text, c timestamp with time zone DEFAULT now(), d integer[] DEFAULT ARRAY[1, 2], e text DEFAULT 'a\b'::text) RETURNS text
  LANGUAGE sql
@@ -298,10 +291,6 @@ CREATE FUNCTION app.of_row(a app.customer) RETURNS text
  LANGUAGE sql
 AS $function$SELECT 'x'$function$;
 
-CREATE FUNCTION app.of_views(a app.customer_view, b app.customer_stored, c app.customer_view[], OUT d app.customer_view) RETURNS app.customer_view
- LANGUAGE sql
-AS $function$SELECT a$function$;
-
 CREATE FUNCTION app.only_trigger() RETURNS trigger
  LANGUAGE plpgsql
 AS $function$BEGIN RETURN NEW; END$function$;
@@ -386,10 +375,6 @@ CREATE FUNCTION app.returns_timestamp() RETURNS timestamp without time zone
  LANGUAGE sql
 AS $function$SELECT NULL::timestamp$function$;
 
-CREATE FUNCTION app.returns_view() RETURNS app.customer_view
- LANGUAGE sql
-AS $function$SELECT * FROM app.customer_view LIMIT 1$function$;
-
 CREATE AGGREGATE app.row_count(*) (SFUNC = pg_catalog.int8inc, STYPE = bigint, INITCOND = '0');
 
 CREATE FUNCTION app.rows(a integer) RETURNS TABLE(x integer, y character varying, z numeric, m app.state, d app.amount, ad app.address, arr integer[], ts timestamp with time zone, i interval, l time without time zone[])
@@ -399,10 +384,6 @@ AS $function$SELECT NULL::int, NULL::varchar, NULL::numeric, NULL::app.state, NU
 CREATE FUNCTION app.rows_of_one_column(a integer) RETURNS TABLE(q app.required)
  LANGUAGE sql
 AS $function$SELECT 1::app.required$function$;
-
-CREATE FUNCTION app.rows_of_views(a app.customer_view) RETURNS TABLE(v app.customer_view, s app.customer_stored, vs app.customer_view[])
- LANGUAGE sql
-AS $function$SELECT NULL::app.customer_view, NULL::app.customer_stored, NULL::app.customer_view[]$function$;
 
 CREATE FUNCTION app.scalar(a integer, b text) RETURNS numeric
  LANGUAGE sql
@@ -570,9 +551,22 @@ CREATE VIEW app.customer_view AS
    FROM app.customer;
 ALTER VIEW app.customer_view ALTER COLUMN id SET DEFAULT 7;
 
+CREATE TYPE app.with_view AS (
+  v app.customer_view
+);
+
+CREATE TABLE app.has_view (
+  v app.customer_view,
+  vs app.customer_view[]
+);
+
 CREATE FUNCTION app.customer_views() RETURNS SETOF app.customer_view
  LANGUAGE sql
 AS $function$SELECT * FROM app.customer_view$function$;
+
+CREATE FUNCTION app.returns_view() RETURNS app.customer_view
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer_view LIMIT 1$function$;
 
 CREATE VIEW elsewhere.place_view AS
 /* body not dumped */
@@ -589,3 +583,15 @@ CREATE MATERIALIZED VIEW app.customer_stored AS
  SELECT id,
     name
    FROM app.customer;
+
+CREATE FUNCTION app.customers_stored() RETURNS SETOF app.customer_stored
+ LANGUAGE sql
+AS $function$SELECT * FROM app.customer_stored$function$;
+
+CREATE FUNCTION app.of_views(a app.customer_view, b app.customer_stored, c app.customer_view[], OUT d app.customer_view) RETURNS app.customer_view
+ LANGUAGE sql
+AS $function$SELECT a$function$;
+
+CREATE FUNCTION app.rows_of_views(a app.customer_view) RETURNS TABLE(v app.customer_view, s app.customer_stored, vs app.customer_view[])
+ LANGUAGE sql
+AS $function$SELECT NULL::app.customer_view, NULL::app.customer_stored, NULL::app.customer_view[]$function$;
