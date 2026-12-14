@@ -30,6 +30,7 @@ import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaLoader;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
@@ -105,7 +106,7 @@ abstract class MySqlGoldenSuite
     static RenderOptions.Builder render(CodeMode views, CodeMode routines)
     {
         return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
-            .procedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
+            .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }
 
     /** Signatures of views and routines, with column annotations above every view. */
@@ -117,7 +118,7 @@ abstract class MySqlGoldenSuite
     /** The schemas, with the load options of jooq-schema-snapshot: an object whose definition the user may not read is loaded with its signature. */
     static LoadOptions.Builder schemas(List<String> schemas)
     {
-        return LoadOptions.builder().schemas(schemas).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE);
+        return LoadOptions.builder().schemas(schemas).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES);
     }
 
     static LoadOptions.Builder schemas(String... schemas)
@@ -152,7 +153,7 @@ abstract class MySqlGoldenSuite
             Case.of("app", "routines-none_views-full", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "routines-none_views-full_schema-app", schemas("app"), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "views-full_strip-table-options", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES).stripTableOptions(true)),
-            Case.of("app", "connection-database", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE), signatures()),
+            Case.of("app", "connection-database", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES), signatures()),
             Case.of("app", "schema-app-reporting", schemas("app_reporting"), signatures()),
             Case.of("app", "routines-none_excludes-flyway-and-app-reporting", schemas(SCHEMAS).excludes("app\\.flyway_schema_history", "app_reporting\\..*"),
                 render(CodeMode.SIGNATURES, CodeMode.NONE)),
@@ -263,7 +264,7 @@ abstract class MySqlGoldenSuite
             assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app").build()))
                 .isInstanceOf(SQLException.class)
                 .hasMessage("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in parentheses, leave"
-                    + " the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signature");
+                    + " the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures");
         }
     }
 
@@ -319,7 +320,7 @@ abstract class MySqlGoldenSuite
     {
         try (Connection connection = DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER)) {
             assertThatThrownBy(() -> dump(connection, schemas("app").build(), render(CodeMode.SIGNATURES, CodeMode.FULL).build()))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("MySQL does not show this user the body of app.")
                 .hasMessageContaining("SHOW_ROUTINE");
         }
@@ -330,7 +331,7 @@ abstract class MySqlGoldenSuite
     {
         try (Connection connection = DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER)) {
             assertThatThrownBy(() -> dump(connection, schemas("app").build(), render(CodeMode.FULL, CodeMode.SIGNATURES).build()))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("MySQL does not show this user the definition of the view app.")
                 .hasMessageContaining("SHOW VIEW");
         }

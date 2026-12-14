@@ -15,7 +15,7 @@ public final class RenderOptions
 {
 
     /** The message that calling a MySQL procedure fails with when the file holds only its signature, unless the options name another. */
-    public static final String DEFAULT_PROCEDURE_PLACEHOLDER_MESSAGE = "body not dumped";
+    public static final String DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE = "body not dumped";
 
     private final CodeMode views;
     private final CodeMode routines;
@@ -26,7 +26,7 @@ public final class RenderOptions
     private final boolean stripAutoIncrement;
     private final boolean stripTableOptions;
     private final DefinerMode definer;
-    private final String procedurePlaceholderMessage;
+    private final String mysqlProcedurePlaceholderMessage;
 
     private RenderOptions(Builder builder)
     {
@@ -39,7 +39,7 @@ public final class RenderOptions
         this.stripAutoIncrement = builder.stripAutoIncrement;
         this.stripTableOptions = builder.stripTableOptions;
         this.definer = builder.definer;
-        this.procedurePlaceholderMessage = builder.procedurePlaceholderMessage;
+        this.mysqlProcedurePlaceholderMessage = builder.mysqlProcedurePlaceholderMessage;
     }
 
     /**
@@ -126,11 +126,11 @@ public final class RenderOptions
 
     /**
      * The message that calling a MySQL procedure fails with when the file holds only its signature, see
-     * {@link org.framefork.schema.dump.format.MySqlRoutinePlaceholder#procedure(String)}. {@value #DEFAULT_PROCEDURE_PLACEHOLDER_MESSAGE} by default.
+     * {@link org.framefork.schema.dump.format.MySqlRoutinePlaceholder#procedure(String)}. {@value #DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE} by default.
      */
-    public String procedurePlaceholderMessage()
+    public String mysqlProcedurePlaceholderMessage()
     {
-        return procedurePlaceholderMessage;
+        return mysqlProcedurePlaceholderMessage;
     }
 
     @Override
@@ -138,7 +138,7 @@ public final class RenderOptions
     {
         return "RenderOptions[views=" + views + ", routines=" + routines + ", annotations=" + annotations + ", columnAnnotations=" + columnAnnotationsDescription
             + ", dependencies=" + dependencies + ", stripAutoIncrement=" + stripAutoIncrement + ", stripTableOptions=" + stripTableOptions + ", definer=" + definer
-            + ", procedurePlaceholderMessage=" + procedurePlaceholderMessage + "]";
+            + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + "]";
     }
 
     /** Builds {@link RenderOptions}. */
@@ -154,7 +154,7 @@ public final class RenderOptions
         private boolean stripAutoIncrement = true;
         private boolean stripTableOptions;
         private DefinerMode definer = DefinerMode.KEEP;
-        private String procedurePlaceholderMessage = DEFAULT_PROCEDURE_PLACEHOLDER_MESSAGE;
+        private String mysqlProcedurePlaceholderMessage = DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE;
 
         private Builder()
         {
@@ -218,9 +218,9 @@ public final class RenderOptions
             return this;
         }
 
-        public Builder procedurePlaceholderMessage(String message)
+        public Builder mysqlProcedurePlaceholderMessage(String message)
         {
-            this.procedurePlaceholderMessage = Objects.requireNonNull(message, "message");
+            this.mysqlProcedurePlaceholderMessage = Objects.requireNonNull(message, "message");
             return this;
         }
 

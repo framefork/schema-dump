@@ -91,7 +91,7 @@ public final class MySqlLoader
             .sorted().toList();
         if (!unreadable.isEmpty()) {
             throw new SQLException("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in"
-                + " parentheses, leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signature");
+                + " parentheses, leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures");
         }
     }
 

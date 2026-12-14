@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import org.framefork.schema.dump.ObjectKind;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.junit.jupiter.api.Test;
 
 class RenderedFileTest
@@ -61,7 +62,7 @@ class RenderedFileTest
         assertThatThrownBy(() -> RenderedFile.join(List.of(
             RenderedObject.of(ObjectKind.MATERIALIZED_VIEW, "app", "totals", "CREATE MATERIALIZED VIEW a"),
             RenderedObject.of(ObjectKind.MATERIALIZED_VIEW, "app", "totals", "CREATE MATERIALIZED VIEW b"))))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The materialized view app.totals is in the file twice");
         assertThat(RenderedFile.join(List.of(
             RenderedObject.of(ObjectKind.TYPE, "app", "status", "CREATE TYPE a"),
@@ -101,7 +102,7 @@ class RenderedFileTest
     void aSchemaIsNamedByItself()
     {
         assertThatThrownBy(() -> RenderedObject.of(ObjectKind.SCHEMA, "app", "orders", "COMMENT ON SCHEMA app"))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessageContaining("orders");
     }
 
@@ -130,7 +131,7 @@ class RenderedFileTest
     void failsOnAnObjectThatIsThereTwice()
     {
         assertThatThrownBy(() -> RenderedFile.join(List.of(RenderedObject.table("app", "orders", "CREATE TABLE a"), RenderedObject.table("app", "orders", "CREATE TABLE b"))))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The table app.orders is in the file twice");
     }
 
@@ -145,10 +146,10 @@ class RenderedFileTest
     void rejectsAStatementWithItsTerminatorAndAMultiLineHeader()
     {
         assertThatThrownBy(() -> RenderedObject.table("app", "orders", "CREATE TABLE a;"))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessageContaining("must not end with ';'");
         assertThatThrownBy(() -> RenderedObject.view("app", "v", List.of("-- @column `a` int\n-- @column `b` int"), "CREATE VIEW v"))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessageContaining("spans more than one line");
     }
 

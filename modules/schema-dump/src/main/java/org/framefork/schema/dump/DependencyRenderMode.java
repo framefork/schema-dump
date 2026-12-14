@@ -16,6 +16,9 @@ public enum DependencyRenderMode
     /** The file leaves them out, so it does not load without them. */
     SKIP,
 
-    /** The renderer fails when there is any, and names each with the objects that need it. */
+    /**
+     * The renderer fails when there is any, and names each with the objects that need it. The {@link SchemaRenderException} holds the edges to them in
+     * {@link SchemaRenderException#missingDependencies()}.
+     */
     FAIL,
 }

@@ -40,7 +40,7 @@ class SchemaRendererTest
         View view = new View(new ObjectName("app", "v", "`app`", "`v`"), false, List.of(), null, List.of(), null, false, List.of(), null, null);
         SchemaModel unreadable = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
-        assertThatThrownBy(() -> SchemaRenderer.render(unreadable, RenderOptions.defaults(), file)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("SHOW VIEW");
+        assertThatThrownBy(() -> SchemaRenderer.render(unreadable, RenderOptions.defaults(), file)).isInstanceOf(SchemaRenderException.class).hasMessageContaining("SHOW VIEW");
 
         assertThat(file).hasContent("committed");
         try (var files = Files.list(tempDir)) {

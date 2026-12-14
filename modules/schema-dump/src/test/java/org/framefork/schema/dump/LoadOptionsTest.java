@@ -49,10 +49,10 @@ class LoadOptionsTest
         assertThat(LoadOptions.builder().schemas("app").extensionObjects(true).build()).isEqualTo(LoadOptions.builder().schemas("app").extensionObjects(true).build())
             .hasSameHashCodeAs(LoadOptions.builder().schemas("app").extensionObjects(true).build())
             .isNotEqualTo(LoadOptions.builder().schemas("app").build());
-        assertThat(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).dependencies(DependencyLoadMode.IGNORE).build())
-            .isEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).dependencies(DependencyLoadMode.IGNORE).build())
+        assertThat(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).dependencies(DependencyLoadMode.IGNORE).build())
+            .isEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).dependencies(DependencyLoadMode.IGNORE).build())
             .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).build())
-            .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).build());
+            .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
     }
 
     @Test

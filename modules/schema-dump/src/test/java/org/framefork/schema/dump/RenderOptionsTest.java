@@ -21,10 +21,10 @@ class RenderOptionsTest
         assertThat(options.stripAutoIncrement()).isTrue();
         assertThat(options.stripTableOptions()).isFalse();
         assertThat(options.definer()).isEqualTo(DefinerMode.KEEP);
-        assertThat(options.procedurePlaceholderMessage()).isEqualTo("body not dumped");
+        assertThat(options.mysqlProcedurePlaceholderMessage()).isEqualTo("body not dumped");
         assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
         assertThat(options).hasToString("RenderOptions[views=FULL, routines=FULL, annotations=false, columnAnnotations=none, dependencies=RENDER, stripAutoIncrement=true,"
-            + " stripTableOptions=false, definer=KEEP, procedurePlaceholderMessage=body not dumped]");
+            + " stripTableOptions=false, definer=KEEP, mysqlProcedurePlaceholderMessage=body not dumped]");
     }
 
     @Test
@@ -33,7 +33,7 @@ class RenderOptionsTest
         assertThatThrownBy(() -> RenderOptions.builder().views(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> RenderOptions.builder().dependencies(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> RenderOptions.builder().definer(null)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> RenderOptions.builder().procedurePlaceholderMessage(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> RenderOptions.builder().mysqlProcedurePlaceholderMessage(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> RenderOptions.builder().columnAnnotations((java.util.function.Predicate<View>) null)).isInstanceOf(NullPointerException.class);
     }
 }

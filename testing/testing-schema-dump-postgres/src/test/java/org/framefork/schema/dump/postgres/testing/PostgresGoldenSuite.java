@@ -28,6 +28,7 @@ import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.SchemaLoader;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.jspecify.annotations.Nullable;
@@ -132,7 +133,7 @@ abstract class PostgresGoldenSuite
         for (String fixture : allFixtures()) {
             cases.add(new Case(fixture, "schema-dump-defaults", LoadOptions.builder().schemas(schemas(fixture)).build(), RenderOptions.defaults(), null));
         }
-        cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).build(), Modes.SIGNATURES.render(), "app_reporting"));
+        cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build(), Modes.SIGNATURES.render(), "app_reporting"));
         return cases;
     }
 
@@ -149,7 +150,7 @@ abstract class PostgresGoldenSuite
     /** The fixture's schemas, with the load options of jooq-schema-snapshot, which load an object whose definition the user may not read as a signature. */
     private static LoadOptions.Builder load(String fixture) throws IOException
     {
-        return LoadOptions.builder().schemas(schemas(fixture)).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE);
+        return LoadOptions.builder().schemas(schemas(fixture)).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES);
     }
 
     @BeforeAll
@@ -202,7 +203,7 @@ abstract class PostgresGoldenSuite
             assertThat(ignored.objects()).noneMatch(DatabaseObject::dependency);
             assertThat(ignored.objects()).hasSize((int) loaded.objects().stream().filter(object -> !object.dependency()).count());
             assertThatThrownBy(() -> SchemaRenderer.render(ignored, Modes.SIGNATURES.render()))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("which the model does not hold. Load the model with the dependency mode load, or render it with the dependency mode skip");
             RenderOptions skip = RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true)
                 .dependencies(DependencyRenderMode.SKIP).build();

@@ -56,8 +56,9 @@ the target, so a failed render never leaves half a file. `SchemaRenderer.render(
 Errors:
 
 - The loader throws `SQLException` when the database refuses a query, or when the user may not read a definition that the options ask for.
-- The renderer throws `IllegalArgumentException` when the options and the model do not make a file. An example is a view whose select the model does not hold, with the view mode `FULL`. The message
-  names the object and what to change.
+- The renderer throws `SchemaRenderException`, an `IllegalArgumentException`, when the options and the model do not make a file. An example is a view whose select the model does not hold, with
+  the view mode `FULL`. The message names the object and what to change. When a reference points to an object that the model does not hold, or when the dependency mode `FAIL` finds dependency
+  objects, `missingDependencies()` lists each unsatisfied edge as the object and its reference, so a caller can report one line per edge.
 
 ### Load options
 
@@ -69,7 +70,7 @@ The load options decide which objects the loader reads. They never decide how th
 | `includes` | every object | Regular expressions matched against the whole `schema.object`. A routine matches by its name without arguments, so a pattern takes every overload of it or none. |
 | `excludes` | none | Regular expressions matched after the includes. |
 | `kinds` | every kind | The object kinds to select, such as `TABLE` or `VIEW`. The loader skips the catalog queries of the kinds it leaves out. |
-| `unreadableDefinitions` | `FAIL` | `FAIL` stops the load and names every object whose definition the user may not read, with the missing privilege. `SIGNATURE` keeps such an object with its signature only. |
+| `unreadableDefinitions` | `FAIL` | `FAIL` stops the load and names every object whose definition the user may not read, with the missing privilege. `SIGNATURES` keeps such an object with its signature only. |
 | `dependencies` | `LOAD` | `LOAD` also reads the objects that the selected ones need, and marks them as dependencies. `IGNORE` leaves them out. |
 | `extensionObjects` | `false` | PostgreSQL only: whether to read the objects that extensions own. |
 
@@ -89,7 +90,7 @@ schemas as dependencies, because the routines take their default collation from 
 | `stripAutoIncrement` | on | MySQL: leaves the `AUTO_INCREMENT=` counter out of every `CREATE TABLE`. |
 | `stripTableOptions` | off | MySQL: leaves `ENGINE=`, `DEFAULT CHARSET=`, `COLLATE=` and `ROW_FORMAT=` out. A `DEFAULT CHARSET=` that decides the length of text columns stays. |
 | `definer` | `KEEP` | MySQL: `STRIP` leaves the `DEFINER=` out of every `CREATE VIEW`. Routines never name their definer. |
-| `procedurePlaceholderMessage` | `body not dumped` | MySQL: the message that a procedure placeholder signals. |
+| `mysqlProcedurePlaceholderMessage` | `body not dumped` | MySQL: the message that a procedure placeholder signals. |
 
 On MySQL, the view mode `SIGNATURES` needs the column annotations above every view, because the placeholder select states no types. The renderer checks each view, so it fails only when the model holds
 at least one view that the `columnAnnotations` option leaves out.
@@ -104,11 +105,11 @@ RenderOptions.builder()
     .annotations(true)
     .columnAnnotations(true)
     .definer(DefinerMode.STRIP)
-    .procedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure")
+    .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure")
     .build();
 ```
 
-The matching load option is `unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE)`, so a user without the privileges to read the code still gets the signatures.
+The matching load option is `unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)`, so a user without the privileges to read the code still gets the signatures.
 
 ### Serial sequences
 
@@ -134,7 +135,7 @@ MySQL needs these privileges:
 - `SHOW VIEW`, to read the select of a view.
 - The global `SHOW_ROUTINE`, to read the body of a routine that the user did not create.
 
-Without `SHOW VIEW` or `SHOW_ROUTINE`, the load fails by default. With `unreadableDefinitions(SIGNATURE)`, the model holds such an object with its signature only. You can also leave out the views and
+Without `SHOW VIEW` or `SHOW_ROUTINE`, the load fails by default. With `unreadableDefinitions(SIGNATURES)`, the model holds such an object with its signature only. You can also leave out the views and
 routines with the `kinds` option.
 
 PostgreSQL needs a role that can connect. The catalog shows every definition to such a role, so `unreadableDefinitions` changes nothing there.

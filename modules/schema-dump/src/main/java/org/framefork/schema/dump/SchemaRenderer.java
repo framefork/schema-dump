@@ -29,9 +29,10 @@ public final class SchemaRenderer
     /**
      * The file's content, or the empty string when the model holds nothing to render.
      *
-     * @throws IllegalArgumentException when the options and the model do not make a file, such as the view mode {@link CodeMode#FULL} for a view whose
-     *     definition the model does not hold, or the view mode {@link CodeMode#SIGNATURES} for a MySQL view without column annotations; the message says
-     *     which object and what to change
+     * @throws SchemaRenderException when the options and the model do not make a file, such as the view mode {@link CodeMode#FULL} for a view whose
+     *     definition the model does not hold, the view mode {@link CodeMode#SIGNATURES} for a MySQL view without column annotations, or the dependency mode
+     *     {@link DependencyRenderMode#FAIL} when a rendered object needs a dependency object; the message says which object and what to change, and
+     *     {@link SchemaRenderException#missingDependencies()} holds the edges that are not satisfied
      */
     public static String render(SchemaModel model, RenderOptions options)
     {

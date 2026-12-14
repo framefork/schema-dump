@@ -33,6 +33,8 @@ import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
+import org.framefork.schema.dump.SchemaRenderException;
+import org.framefork.schema.dump.SchemaRenderException.MissingDependency;
 import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.Sequence;
 import org.framefork.schema.dump.Table;
@@ -83,7 +85,7 @@ public final class PostgresRenderer
     /**
      * The file's content.
      *
-     * @throws IllegalArgumentException when a view's column has a line break in its name or type, which a column annotation cannot hold, when the routine
+     * @throws SchemaRenderException when a view's column has a line break in its name or type, which a column annotation cannot hold, when the routine
      *     mode is {@link CodeMode#FULL} and the definition of a routine does not have the shape PostgreSQL prints, or when the dependency mode is
      *     {@link DependencyRenderMode#FAIL} and the rendered objects need dependency objects
      */
@@ -128,7 +130,7 @@ public final class PostgresRenderer
                 case View view -> view(view, true, options);
                 case CompositeType type -> compositeType(type, true);
                 case Domain domain -> domain(domain, true);
-                default -> throw new IllegalArgumentException("The " + kind(object) + " " + object.name() + " cannot be in the file only as a dependency");
+                default -> throw new SchemaRenderException("The " + kind(object) + " " + object.name() + " cannot be in the file only as a dependency");
             }));
         }
         return RenderedFile.join(options.annotations() ? objects : objects.stream().map(PostgresRenderer::withoutAnnotations).toList());
@@ -142,7 +144,7 @@ public final class PostgresRenderer
         return new RenderedObject(object.schema(), object.name(), object.kind(), headers, object.statement());
     }
 
-    /** @throws IllegalArgumentException when there are dependency objects, naming each with the objects that need it */
+    /** @throws SchemaRenderException when there are dependency objects, naming each with the objects that need it */
     private static void failOnDependencies(Dependencies dependencies, List<RangeType> ranges)
     {
         List<String> missing = new ArrayList<>();
@@ -154,8 +156,8 @@ public final class PostgresRenderer
             .forEach(range -> missing.add("the range type " + range.name() + ", which its multirange type " + range.multirange() + " needs"));
         if (!missing.isEmpty()) {
             Collections.sort(missing);
-            throw new IllegalArgumentException("The rendered objects need objects that the file holds only as dependencies, which the dependency mode fail refuses: "
-                + String.join("; ", missing) + ". Select them with the load options, or use the dependency mode render or skip");
+            throw new SchemaRenderException("The rendered objects need objects that the file holds only as dependencies, which the dependency mode fail refuses: "
+                + String.join("; ", missing) + ". Select them with the load options, or use the dependency mode render or skip", dependencies.edges());
         }
     }
 
@@ -171,8 +173,9 @@ public final class PostgresRenderer
      *
      * @param objects the objects, by their keys, in the order they were found
      * @param neededBy what needs each of them, by its key, as {@link #describe} names it, in alphabetical order
+     * @param edges the edges to them, in the order they were found
      */
-    private record Dependencies(Map<Key, DatabaseObject> objects, Map<Key, Set<String>> neededBy)
+    private record Dependencies(Map<Key, DatabaseObject> objects, Map<Key, Set<String>> neededBy, List<MissingDependency> edges)
     {
     }
 
@@ -185,7 +188,7 @@ public final class PostgresRenderer
      * The objects that the rendered ones need, along {@link DatabaseObject#dependsOn()}, and that the file does not hold as selected ones, by their keys.
      *
      * @param withoutMissing whether a reference to no object of the model is left out, as the file leaves out the dependencies anyway
-     * @throws IllegalArgumentException when a reference points to no object of the model, unless {@code withoutMissing}
+     * @throws SchemaRenderException when a reference points to no object of the model, unless {@code withoutMissing}; it names every such reference
      */
     private static Dependencies dependencies(SchemaModel model, List<DatabaseObject> selected, boolean withoutMissing)
     {
@@ -194,6 +197,8 @@ public final class PostgresRenderer
         Set<Key> selectedKeys = selected.stream().map(object -> new Key(object.kind(), object.name())).collect(Collectors.toSet());
         Map<Key, DatabaseObject> result = new LinkedHashMap<>();
         Map<Key, Set<String>> neededBy = new HashMap<>();
+        Set<MissingDependency> edges = new LinkedHashSet<>();
+        Set<MissingDependency> unknown = new LinkedHashSet<>();
         Deque<DatabaseObject> found = new ArrayDeque<>(selected);
         while (!found.isEmpty()) {
             DatabaseObject object = found.remove();
@@ -204,19 +209,28 @@ public final class PostgresRenderer
                     continue;
                 }
                 if (target == null) {
-                    throw new IllegalArgumentException("The " + kind(object) + " " + object.name() + " depends on the " + reference.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ')
-                        + " " + reference.name() + ", which the model does not hold. Load the model with the dependency mode load, or render it with the dependency mode skip");
+                    unknown.add(new MissingDependency(object, reference));
+                    continue;
                 }
                 if (selectedKeys.contains(key)) {
                     continue;
                 }
+                edges.add(new MissingDependency(object, reference));
                 neededBy.computeIfAbsent(key, ignored -> new TreeSet<>()).add(describe(object));
                 if (result.putIfAbsent(key, target) == null) {
                     found.add(target);
                 }
             }
         }
-        return new Dependencies(result, neededBy);
+        if (!unknown.isEmpty()) {
+            String described = unknown.stream()
+                .map(edge -> "the " + kind(edge.object()) + " " + edge.object().name() + " depends on the " + edge.reference().kind().name().toLowerCase(Locale.ROOT).replace('_', ' ')
+                    + " " + edge.reference().name())
+                .collect(Collectors.joining("; "));
+            throw new SchemaRenderException(Character.toUpperCase(described.charAt(0)) + described.substring(1) + ", which the model does not hold."
+                + " Load the model with the dependency mode load, or render it with the dependency mode skip", List.copyOf(unknown));
+        }
+        return new Dependencies(result, neededBy, List.copyOf(edges));
     }
 
     private static String kind(DatabaseObject object)
@@ -416,13 +430,13 @@ public final class PostgresRenderer
             statement.toString());
     }
 
-    /** @throws IllegalArgumentException when the name or the type has a line break */
+    /** @throws SchemaRenderException when the name or the type has a line break */
     static String columnAnnotation(String view, String column, String type)
     {
         try {
             return ColumnAnnotation.line(column + " " + type);
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("The view " + view + " has a column whose name or type has a line break, " + column + " " + type
+            throw new SchemaRenderException("The view " + view + " has a column whose name or type has a line break, " + column + " " + type
                 + ", which a column annotation cannot hold. Exclude the view, or set the view mode none", e);
         }
     }
@@ -537,7 +551,7 @@ public final class PostgresRenderer
      * @param arguments the parameters as the definition has them
      * @param result what the function returns, or null for a procedure
      * @param sqlBody the body that PostgreSQL keeps parsed, or null
-     * @throws IllegalArgumentException when the definition does not have the shape PostgreSQL prints
+     * @throws SchemaRenderException when the definition does not have the shape PostgreSQL prints
      */
     static String code(String definition, String arguments, @Nullable String result, @Nullable String sqlBody)
     {
@@ -546,7 +560,7 @@ public final class PostgresRenderer
         int start = definition.indexOf(signatureEnd);
         String end = (sqlBody == null ? "" : sqlBody) + "\n";
         if (start < 0 || !definition.endsWith(end)) {
-            throw new IllegalArgumentException("Not a definition of a routine with the arguments " + arguments + ": " + definition);
+            throw new SchemaRenderException("Not a definition of a routine with the arguments " + arguments + ": " + definition);
         }
         String code = definition.substring(start + signatureEnd.length(), definition.length() - 1);
         if (sqlBody == null) {
@@ -587,7 +601,7 @@ public final class PostgresRenderer
         String references = " REFERENCES " + referenced + "(";
         int at = definition.indexOf(references);
         if (at < 0) {
-            throw new IllegalArgumentException("Not a foreign key that references " + referenced + ": " + definition);
+            throw new SchemaRenderException("Not a foreign key that references " + referenced + ": " + definition);
         }
         return definition.substring(0, at) + " REFERENCES " + qualified + "(" + definition.substring(at + references.length());
     }

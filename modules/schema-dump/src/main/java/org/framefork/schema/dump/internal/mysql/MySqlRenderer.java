@@ -13,6 +13,7 @@ import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.format.ColumnAnnotation;
@@ -53,7 +54,7 @@ public final class MySqlRenderer
     /**
      * The file's content.
      *
-     * @throws IllegalArgumentException when the options or the model do not allow a file: the view mode {@link CodeMode#SIGNATURES} without the column
+     * @throws SchemaRenderException when the options or the model do not allow a file: the view mode {@link CodeMode#SIGNATURES} without the column
      *     annotations of a view, a view without columns in that mode, the mode {@link CodeMode#FULL} for a view or routine whose definition the model does
      *     not hold, or for a routine not written in SQL
      */
@@ -71,7 +72,7 @@ public final class MySqlRenderer
         if (options.routines() != CodeMode.NONE) {
             String defaultCollation = commonCollation(model);
             for (Routine routine : model.objects(Routine.class)) {
-                result.add(MySqlRoutineRenderer.render(routine, options.routines(), defaultCollation, options.procedurePlaceholderMessage()));
+                result.add(MySqlRoutineRenderer.render(routine, options.routines(), defaultCollation, options.mysqlProcedurePlaceholderMessage()));
             }
         }
         return RenderedFile.join(result);
@@ -81,7 +82,7 @@ public final class MySqlRenderer
     {
         String showCreate = table.showCreate();
         if (showCreate == null) {
-            throw new IllegalArgumentException("The MySQL table " + table.name() + " has no SHOW CREATE TABLE statement in the model, which the renderer writes");
+            throw new SchemaRenderException("The MySQL table " + table.name() + " has no SHOW CREATE TABLE statement in the model, which the renderer writes");
         }
         String statement = qualify(options.stripAutoIncrement() ? withoutAutoIncrement(showCreate) : showCreate, table.name(), false);
         return RenderedObject.table(table.name().schema(), table.name().name(), options.stripTableOptions() ? stripTableOptions(statement) : statement);
@@ -93,7 +94,7 @@ public final class MySqlRenderer
         String definition = view.definition();
         String showCreate = view.showCreate();
         if (definition == null || showCreate == null) {
-            throw new IllegalArgumentException("MySQL does not show this user the definition of the view " + view.name()
+            throw new SchemaRenderException("MySQL does not show this user the definition of the view " + view.name()
                 + ", which the view mode full dumps. Grant the user the SHOW VIEW privilege, or use the view mode signatures");
         }
         String withDefinition = withViewDefinition(showCreate, definition);
@@ -106,11 +107,11 @@ public final class MySqlRenderer
     private static RenderedObject viewSignature(View view, RenderOptions options)
     {
         if (!options.columnAnnotations().test(view)) {
-            throw new IllegalArgumentException("The view mode signatures needs the column annotations of every MySQL view, which state its column types,"
+            throw new SchemaRenderException("The view mode signatures needs the column annotations of every MySQL view, which state its column types,"
                 + " and the options leave them out above " + view.name() + ". Annotate every view, or use the view mode full or none");
         }
         if (view.columns().isEmpty()) {
-            throw new IllegalArgumentException("MySQL reports no columns of the view " + view.name()
+            throw new SchemaRenderException("MySQL reports no columns of the view " + view.name()
                 + ". The view may use a table or column that does not exist, or the user may have no SELECT privilege on it."
                 + " Fix the view or grant the privilege, leave the view out with the excludes, or leave out all views with the view mode none");
         }
@@ -134,7 +135,7 @@ public final class MySqlRenderer
         return view.columns().stream().map(column -> columnAnnotation(view.name(), column)).toList();
     }
 
-    /** @throws IllegalArgumentException when the column's name or type has a line break */
+    /** @throws SchemaRenderException when the column's name or type has a line break */
     static String columnAnnotation(ObjectName view, Column column)
     {
         String type = column.type().sql();
@@ -156,7 +157,7 @@ public final class MySqlRenderer
         try {
             return ColumnAnnotation.line(payload.toString());
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("The view " + view + " has a column whose name or type has a line break, " + payload
+            throw new SchemaRenderException("The view " + view + " has a column whose name or type has a line break, " + payload
                 + ", which a column annotation cannot hold. Exclude the view, or set the view mode none", e);
         }
     }
@@ -178,7 +179,7 @@ public final class MySqlRenderer
         if (at >= 0 && startsWithName(statement, start, unqualified, view)) {
             return statement.substring(0, start) + qualified + statement.substring(start + unqualified.length());
         }
-        throw new IllegalArgumentException("Not a SHOW CREATE statement of " + name + ": " + statement);
+        throw new SchemaRenderException("Not a SHOW CREATE statement of " + name + ": " + statement);
     }
 
     /** Whether {@code identifier} stands at {@code at}, followed by a table's elements, or by a view's select or column list. */
@@ -219,7 +220,7 @@ public final class MySqlRenderer
         for (Schema schema : model.objects(Schema.class)) {
             String collation = schema.defaultCollation();
             if (collation == null) {
-                throw new IllegalArgumentException("The MySQL schema " + schema.name().name() + " has no default collation in the model, which decides how the types"
+                throw new SchemaRenderException("The MySQL schema " + schema.name().name() + " has no default collation in the model, which decides how the types"
                     + " of routines are written");
             }
             collations.add(collation);

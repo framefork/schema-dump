@@ -16,6 +16,7 @@ import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.View;
 import org.jspecify.annotations.Nullable;
@@ -185,7 +186,7 @@ class MySqlRendererTest
         SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
         assertThatThrownBy(() -> MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).build()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The view mode signatures needs the column annotations of every MySQL view, which state its column types, and the options leave them out above"
                 + " app.totals. Annotate every view, or use the view mode full or none");
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).build())).isEmpty();
@@ -199,11 +200,11 @@ class MySqlRendererTest
             "SQL", null);
 
         assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view)), RenderOptions.builder().views(CodeMode.FULL).build()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessageContaining("the definition of the view app.totals")
             .hasMessageContaining("SHOW VIEW");
         assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(procedure)), RenderOptions.builder().routines(CodeMode.FULL).build()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("MySQL does not show this user the body of app.reset, which the routine mode full dumps. Grant the user the SHOW_ROUTINE privilege, or use the mode signatures");
     }
 
@@ -231,7 +232,7 @@ class MySqlRendererTest
 
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build()))
             .contains(") ENGINE=InnoDB;", "SET MESSAGE_TEXT = 'body not dumped';");
-        assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).stripAutoIncrement(false).procedurePlaceholderMessage("it's gone").build()))
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).stripAutoIncrement(false).mysqlProcedurePlaceholderMessage("it's gone").build()))
             .contains(") ENGINE=InnoDB AUTO_INCREMENT=5;", "SET MESSAGE_TEXT = 'it''s gone';");
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).dependencies(DependencyRenderMode.FAIL).build()))
             .isEqualTo(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).dependencies(DependencyRenderMode.RENDER).build()));

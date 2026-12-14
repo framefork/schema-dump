@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.framefork.schema.dump.ObjectKind;
+import org.framefork.schema.dump.SchemaRenderException;
 
 /**
  * The layout every dialect's rendered file shares, so every file has the same shape whichever dialect it was loaded from.
@@ -51,7 +52,7 @@ public final class RenderedFile
      * The file's content, the objects in {@link #ORDER} whatever order they come in.
      *
      * @return the content, or the empty string when there are no objects
-     * @throws IllegalArgumentException when two objects of the same kind have the same schema and name; objects of different kinds may share a name
+     * @throws SchemaRenderException when two objects of the same kind have the same schema and name; objects of different kinds may share a name
      */
     public static String join(Collection<RenderedObject> objects)
     {
@@ -60,7 +61,7 @@ public final class RenderedFile
         List<String> parts = new ArrayList<>(sorted.size());
         for (RenderedObject object : sorted) {
             if (!seen.add(object.kind() + " " + object.schema() + "." + object.name())) {
-                throw new IllegalArgumentException("The " + object.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ') + " " + object.schema() + "." + object.name() + " is in the file twice");
+                throw new SchemaRenderException("The " + object.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ') + " " + object.schema() + "." + object.name() + " is in the file twice");
             }
             StringBuilder part = new StringBuilder();
             for (String line : object.headerLines()) {

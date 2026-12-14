@@ -8,6 +8,7 @@ import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.Routine;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.format.MySqlRoutinePlaceholder;
 import org.framefork.schema.dump.internal.RenderedFile;
 import org.framefork.schema.dump.internal.RenderedObject;
@@ -52,7 +53,7 @@ final class MySqlRoutineRenderer
      *
      * @param defaultCollation the default collation of all the model's schemas, or null when they differ in it
      * @param procedureMessage the message that calling a procedure fails with when the file holds only its signature
-     * @throws IllegalArgumentException with the mode {@link CodeMode#FULL}, when the routine is not written in SQL, or when the model does not hold its
+     * @throws SchemaRenderException with the mode {@link CodeMode#FULL}, when the routine is not written in SQL, or when the model does not hold its
      *     definition
      */
     static RenderedObject render(Routine routine, CodeMode mode, @Nullable String defaultCollation, String procedureMessage)
@@ -89,19 +90,19 @@ final class MySqlRoutineRenderer
     /**
      * The characteristics and the body of the routine.
      *
-     * @throws IllegalArgumentException when the routine is not written in SQL, or when the model does not hold its definition
+     * @throws SchemaRenderException when the routine is not written in SQL, or when the model does not hold its definition
      */
     private static String body(Routine routine)
     {
         String type = routine.type() == Routine.Type.FUNCTION ? "function" : "procedure";
         String language = Objects.requireNonNullElse(routine.language(), "SQL");
         if (!language.equalsIgnoreCase("SQL")) {
-            throw new IllegalArgumentException("The " + type + " " + routine.name() + " is written in " + language
+            throw new SchemaRenderException("The " + type + " " + routine.name() + " is written in " + language
                 + ". The routine mode full dumps only routines written in SQL: exclude it from the dump, or use the mode signatures");
         }
         String definition = routine.definition();
         if (definition == null) {
-            throw new IllegalArgumentException("MySQL does not show this user the body of " + routine.name()
+            throw new SchemaRenderException("MySQL does not show this user the body of " + routine.name()
                 + ", which the routine mode full dumps. Grant the user the SHOW_ROUTINE privilege, or use the mode signatures");
         }
         return body(definition, Objects.requireNonNullElse(routine.sqlMode(), ""));
@@ -129,7 +130,7 @@ final class MySqlRoutineRenderer
         String create = showCreate.replace("\r\n", "\n");
         int rest = create.indexOf('\n', parameterListEnd(create, sqlMode)) + 1;
         if (rest == 0) {
-            throw new IllegalArgumentException("Not a SHOW CREATE statement of a routine: " + showCreate);
+            throw new SchemaRenderException("Not a SHOW CREATE statement of a routine: " + showCreate);
         }
         Matcher matcher = CHARACTERISTICS.matcher(create).region(rest, create.length());
         String characteristics = matcher.lookingAt() ? matcher.group() : "";
@@ -181,7 +182,7 @@ final class MySqlRoutineRenderer
                 }
             }
         }
-        throw new IllegalArgumentException("No parameter list in the SHOW CREATE statement of a routine: " + create);
+        throw new SchemaRenderException("No parameter list in the SHOW CREATE statement of a routine: " + create);
     }
 
     private static int quotedEnd(String sql, int start, boolean backslashEscapes)

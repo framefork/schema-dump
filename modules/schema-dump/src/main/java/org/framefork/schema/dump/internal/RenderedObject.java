@@ -2,6 +2,7 @@ package org.framefork.schema.dump.internal;
 
 import java.util.List;
 import org.framefork.schema.dump.ObjectKind;
+import org.framefork.schema.dump.SchemaRenderException;
 
 /**
  * One object of a rendered file, as a dialect's renderer hands it to {@link RenderedFile#join}.
@@ -22,14 +23,14 @@ public record RenderedObject(String schema, String name, ObjectKind kind, List<S
         headerLines = List.copyOf(headerLines);
         for (String line : headerLines) {
             if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
-                throw new IllegalArgumentException("A header line of " + schema + "." + name + " spans more than one line: " + line);
+                throw new SchemaRenderException("A header line of " + schema + "." + name + " spans more than one line: " + line);
             }
         }
         if (kind == ObjectKind.SCHEMA && !schema.equals(name)) {
-            throw new IllegalArgumentException("The schema " + schema + " has to be the name of its own object, not " + name);
+            throw new SchemaRenderException("The schema " + schema + " has to be the name of its own object, not " + name);
         }
         if (statement.stripTrailing().endsWith(";")) {
-            throw new IllegalArgumentException("The statement of " + schema + "." + name + " must not end with ';', RenderedFile adds it");
+            throw new SchemaRenderException("The statement of " + schema + "." + name + " must not end with ';', RenderedFile adds it");
         }
     }
 

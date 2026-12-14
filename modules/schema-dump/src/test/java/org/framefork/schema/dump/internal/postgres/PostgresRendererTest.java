@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
@@ -18,6 +19,7 @@ import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Sequence;
 import org.framefork.schema.dump.Table;
@@ -39,14 +41,14 @@ class PostgresRendererTest
             .isEqualTo("FOREIGN KEY (a) REFERENCES public.t(id) ON DELETE CASCADE");
         assertThat(PostgresRenderer.qualifyReferencedTable("FOREIGN KEY (a) REFERENCES app.\"T (x\"(id)", "app.\"T (x\"", "app.\"T (x\""))
             .isEqualTo("FOREIGN KEY (a) REFERENCES app.\"T (x\"(id)");
-        assertThatThrownBy(() -> PostgresRenderer.qualifyReferencedTable("FOREIGN KEY (a) REFERENCES u(id)", "t", "public.t")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PostgresRenderer.qualifyReferencedTable("FOREIGN KEY (a) REFERENCES u(id)", "t", "public.t")).isInstanceOf(SchemaRenderException.class);
     }
 
     @Test
     void aViewColumnWithALineBreakInItsNameHasNoColumnAnnotation()
     {
         assertThat(PostgresRenderer.columnAnnotation("app.v", "\"a b\"", "integer")).isEqualTo("-- @column \"a b\" integer");
-        assertThatThrownBy(() -> PostgresRenderer.columnAnnotation("app.v", "\"a\nb\"", "integer")).isInstanceOf(IllegalArgumentException.class)
+        assertThatThrownBy(() -> PostgresRenderer.columnAnnotation("app.v", "\"a\nb\"", "integer")).isInstanceOf(SchemaRenderException.class)
             .hasMessage("The view app.v has a column whose name or type has a line break, \"a\nb\" integer, which a column annotation cannot hold. Exclude the view, or set the view mode none");
     }
 
@@ -57,7 +59,7 @@ class PostgresRendererTest
             "a text DEFAULT 'x)\n RETURNS int\n LANGUAGE y'", "text", null)).isEqualTo(" LANGUAGE sql\nAS $function$x$function$");
         assertThat(PostgresRenderer.code("CREATE OR REPLACE PROCEDURE f()\n LANGUAGE sql\nBEGIN ATOMIC\n SELECT '/*$body$*/';\nEND\n", "", null, "BEGIN ATOMIC\n SELECT '/*$body$*/';\nEND"))
             .isEqualTo(" LANGUAGE sql\n/*$body1$*/\nBEGIN ATOMIC\n SELECT '/*$body$*/';\nEND\n/*$body1$*/");
-        assertThatThrownBy(() -> PostgresRenderer.code("CREATE OR REPLACE PROCEDURE f()\n LANGUAGE sql\n", "a int", null, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PostgresRenderer.code("CREATE OR REPLACE PROCEDURE f()\n LANGUAGE sql\n", "a int", null, null)).isInstanceOf(SchemaRenderException.class);
     }
 
     @Test
@@ -198,10 +200,15 @@ class PostgresRendererTest
         assertThat(SchemaRenderer.render(model, withoutViews.dependencies(DependencyRenderMode.SKIP).build()))
             .isEqualTo("CREATE FUNCTION app.totals_of() RETURNS SETOF app.totals LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'body not dumped'; END$$;\n");
         assertThatThrownBy(() -> SchemaRenderer.render(model, withoutViews.dependencies(DependencyRenderMode.FAIL).build()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The rendered objects need objects that the file holds only as dependencies, which the dependency mode fail refuses: the domain app.amount, which"
                 + " the view app.totals needs; the view app.totals, which the function app.totals_of() needs. Select them with the load options, or use the dependency"
-                + " mode render or skip");
+                + " mode render or skip")
+            .asInstanceOf(InstanceOfAssertFactories.throwable(SchemaRenderException.class))
+            .extracting(SchemaRenderException::missingDependencies, InstanceOfAssertFactories.list(SchemaRenderException.MissingDependency.class))
+            .containsExactly(
+                new SchemaRenderException.MissingDependency(totalsOf(), totalsOf().dependsOn().getFirst()),
+                new SchemaRenderException.MissingDependency(totalsView(), totalsView().dependsOn().getFirst()));
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(amount(), totalsView())), RenderOptions.builder()
             .dependencies(DependencyRenderMode.FAIL).build())).contains("CREATE VIEW app.totals");
     }
@@ -231,9 +238,12 @@ class PostgresRendererTest
             List.of(new Reference(ObjectKind.DOMAIN, AMOUNT.name(), Reference.Reason.COLUMN_TYPE)), null, null);
 
         assertThatThrownBy(() -> SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.defaults()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The view app.v depends on the domain app.amount, which the model does not hold. Load the model with the dependency mode load, or render it with"
-                + " the dependency mode skip");
+                + " the dependency mode skip")
+            .asInstanceOf(InstanceOfAssertFactories.throwable(SchemaRenderException.class))
+            .extracting(SchemaRenderException::missingDependencies, InstanceOfAssertFactories.list(SchemaRenderException.MissingDependency.class))
+            .containsExactly(new SchemaRenderException.MissingDependency(view, view.dependsOn().getFirst()));
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().dependencies(DependencyRenderMode.SKIP).build()))
             .isEqualTo("CREATE VIEW app.v AS\nSELECT 1;\n");
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view)), RenderOptions.builder().views(CodeMode.NONE).build())).isEmpty();

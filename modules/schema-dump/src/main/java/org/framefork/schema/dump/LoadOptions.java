@@ -111,6 +111,9 @@ public final class LoadOptions
      * Whether the options select the object: it matches one of the {@link #includes()}, or there are none, and none of the {@link #excludes()}. Schemas are
      * not subject to the patterns: the loader reads the ones {@link #schemas()} names.
      *
+     * <p>This is the loader's own rule: of the objects of the {@link #kinds()} in the {@link #schemas()}, the loader selects exactly the ones this accepts.
+     * A caller can use it to report which objects the patterns leave out.
+     *
      * @param object the object's bare name. A routine's name comes without argument types, so a pattern selects every overload of it or none.
      */
     public boolean selects(String schema, String object)
