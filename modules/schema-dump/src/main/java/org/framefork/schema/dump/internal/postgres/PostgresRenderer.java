@@ -19,6 +19,7 @@ import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.framefork.schema.dump.Access;
 import org.framefork.schema.dump.CatalogOption;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
@@ -202,6 +203,13 @@ public final class PostgresRenderer
             })));
             dependencyExtensions.forEach(extension -> objects.add(new ObjectStatement(extension, extension(extension, options, model.schemas()))));
         }
+        Map<String, Access> schemaAccess = new HashMap<>();
+        for (ObjectStatement each : objects) {
+            if (each.object() instanceof Schema schema && schema.access() != null) {
+                schemaAccess.put(schema.name().name(), schema.access());
+            }
+        }
+        objects.replaceAll(each -> withAccessAndState(each, options, later, schemaAccess));
         LoadEdges edges = new LoadEdges(Dialect.POSTGRESQL);
         objects.forEach(each -> edges.add(each.object(), each.statement()));
         List<RenderedObject> statements = Stream.concat(objects.stream().map(each -> each.statement().withDependsOn(edges.objectEdges(each.object()))),
@@ -210,6 +218,211 @@ public final class PostgresRenderer
             .map(statement -> options.annotations() ? statement : withoutAnnotations(statement))
             .toList();
         return RenderedFile.join(statements, options.order(), preamble(model, options));
+    }
+
+    /**
+     * The object's statement with its owner and its row-level security as the options ask for them; and in {@code later} the statements of its privileges,
+     * its policies and its sequence values.
+     */
+    private static ObjectStatement withAccessAndState(ObjectStatement each, RenderOptions options, List<Later> later, Map<String, Access> schemaAccess)
+    {
+        DatabaseObject object = each.object();
+        RenderedObject statement = each.statement();
+        if (object.dependency()) {
+            return each;
+        }
+        StringBuilder text = new StringBuilder(statement.statement());
+        Access access = object.access();
+        String target = grantTarget(object);
+        if (access != null && target != null) {
+            if (options.owners()) {
+                text.append(";\nALTER ").append(object instanceof ForeignServer ? "SERVER " + object.name().quotedName() : target).append(" OWNER TO ").append(identifier(access.owner()));
+            }
+            String grants = grants(target, access, object instanceof Schema ? null : schemaAccess.get(object.name().schema()), object.name().quotedSchema());
+            if (options.grants() && !grants.isEmpty()) {
+                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, target, grants, Reference.Reason.VIEW_USAGE, schemaGrant(object, statement))));
+            }
+        }
+        if (object instanceof Table table) {
+            if (options.rowLevelSecurity()) {
+                if (table.rowSecurity()) {
+                    text.append(";\nALTER TABLE ").append(table.name().sql()).append(" ENABLE ROW LEVEL SECURITY");
+                }
+                if (table.forceRowSecurity()) {
+                    text.append(";\nALTER TABLE ").append(table.name().sql()).append(" FORCE ROW LEVEL SECURITY");
+                }
+                for (Table.Policy policy : table.policies()) {
+                    later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.POLICY, policy.name().name(), policy(table, policy), Reference.Reason.VIEW_USAGE,
+                        List.of()), policy.dependsOn()));
+                }
+            }
+            if (options.grants()) {
+                // An identity column's sequence is no object of the model, and the table creates it.
+                for (Column column : table.columns()) {
+                    Column.IdentitySequence identity = column.identitySequence();
+                    Access sequenceAccess = identity == null ? null : identity.access();
+                    if (identity != null && sequenceAccess != null && column.identity() != Column.Identity.NONE && column.local()) {
+                        String sequenceTarget = "SEQUENCE " + identity.name().sql();
+                        String grants = grants(sequenceTarget, sequenceAccess, schemaAccess.get(table.name().schema()), table.name().quotedSchema());
+                        if (!grants.isEmpty()) {
+                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, sequenceTarget, grants, Reference.Reason.VIEW_USAGE,
+                                schemaGrant(object, statement))));
+                        }
+                    }
+                }
+            }
+            if (options.sequenceValues()) {
+                for (Column column : table.columns()) {
+                    Column.IdentitySequence identity = column.identitySequence();
+                    if (identity != null && column.identity() != Column.Identity.NONE && column.local()) {
+                        String value = setval(identity.name(), identity.lastValue(), identity.called(), identity.start());
+                        if (value != null) {
+                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, column.name().name(), value, Reference.Reason.VIEW_USAGE,
+                                List.of())));
+                        }
+                    }
+                }
+            }
+        }
+        if (object instanceof Sequence sequence && options.sequenceValues()) {
+            String value = setval(sequence.name(), sequence.lastValue(), sequence.called(), sequence.start());
+            if (value != null) {
+                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, "VALUE", value, Reference.Reason.VIEW_USAGE, List.of())));
+            }
+        }
+        return text.length() == statement.statement().length() ? each : new ObjectStatement(object, statement.withStatement(text.toString()));
+    }
+
+    /**
+     * The object as {@code ALTER} names it, such as {@code TABLE app.t} or {@code ROUTINE app.f(integer)}, or null for one that has no owner; a foreign server
+     * is {@code FOREIGN SERVER}, as {@code GRANT} names it.
+     */
+    private static @Nullable String grantTarget(DatabaseObject object)
+    {
+        return switch (object) {
+            case Schema schema -> "SCHEMA " + schema.name().quotedName();
+            case EnumType type -> "TYPE " + type.name().sql();
+            case CompositeType type -> "TYPE " + type.name().sql();
+            case RangeType range -> "TYPE " + range.name().sql();
+            case Domain domain -> "DOMAIN " + domain.name().sql();
+            case Sequence sequence -> "SEQUENCE " + sequence.name().sql();
+            case Table table -> (table.type() == Table.Type.FOREIGN ? "FOREIGN TABLE " : "TABLE ") + table.name().sql();
+            case View view -> (view.materialized() ? "MATERIALIZED VIEW " : "VIEW ") + view.name().sql();
+            case Routine routine -> "ROUTINE " + routine.name().sql() + routine.argumentTypes().stream().map(DataType::sql).collect(Collectors.joining(", ", "(", ")"));
+            case ForeignDataWrapper wrapper -> "FOREIGN DATA WRAPPER " + wrapper.name().quotedName();
+            case ForeignServer server -> "FOREIGN SERVER " + server.name().quotedName();
+            default -> null;
+        };
+    }
+
+    /**
+     * The {@code REVOKE} and {@code GRANT} statements that turn the privileges the object has without any into its own, joined, or the empty string when they
+     * are the same. {@code GRANT} names every relation a table, which it is to it. A privilege that a role other than the owner granted, through a grant
+     * option, is granted as that role, with {@code SET ROLE}, after the grant that gave the role the option. When the schema's privileges {@code schema}
+     * show that the role has no {@code USAGE} on the schema, which it needs for the grant, the role gets it for the grant only.
+     */
+    private static String grants(String target, Access access, @Nullable Access schema, String quotedSchema)
+    {
+        String on = target;
+        for (String relation : List.of("FOREIGN TABLE ", "MATERIALIZED VIEW ", "VIEW ")) {
+            if (target.startsWith(relation)) {
+                on = "TABLE " + target.substring(relation.length());
+            }
+        }
+        List<String> statements = new ArrayList<>();
+        Map<String, Set<String>> revoked = new LinkedHashMap<>();
+        access.defaultPrivileges().stream().filter(privilege -> !access.privileges().contains(privilege))
+            .forEach(privilege -> revoked.computeIfAbsent(privilege.grantee(), ignored -> new LinkedHashSet<>()).add(privilege(privilege)));
+        for (Map.Entry<String, Set<String>> each : revoked.entrySet()) {
+            statements.add("REVOKE " + String.join(", ", each.getValue()) + " ON " + on + " FROM " + grantee(each.getKey()));
+        }
+
+        List<Access.Privilege> remaining = new ArrayList<>(access.privileges().stream().filter(privilege -> !access.defaultPrivileges().contains(privilege)).toList());
+        // The grant options that the roles hold, as role, privilege and column; the owner holds every one.
+        Set<List<String>> options = new HashSet<>();
+        access.privileges().stream().filter(privilege -> privilege.grantable() && access.defaultPrivileges().contains(privilege))
+            .forEach(privilege -> options.add(option(privilege.grantee(), privilege)));
+        while (!remaining.isEmpty()) {
+            List<Access.Privilege> ready = remaining.stream().filter(privilege -> privilege.grantor().equals(access.owner())
+                || options.contains(option(privilege.grantor(), privilege)) || options.contains(List.of(privilege.grantor(), privilege.privilege(), ""))).toList();
+            // A chain whose start the catalog does not show still loads, in the catalog's order.
+            List<Access.Privilege> round = ready.isEmpty() ? List.copyOf(remaining) : ready;
+            remaining.removeAll(round);
+            Map<List<Object>, Set<String>> granted = new LinkedHashMap<>();
+            for (Access.Privilege privilege : round) {
+                granted.computeIfAbsent(List.of(privilege.grantor(), privilege.grantee(), privilege.grantable()), ignored -> new LinkedHashSet<>()).add(privilege(privilege));
+                if (privilege.grantable()) {
+                    options.add(option(privilege.grantee(), privilege));
+                }
+            }
+            for (Map.Entry<List<Object>, Set<String>> each : granted.entrySet()) {
+                String grantor = (String) each.getKey().get(0);
+                String grant = "GRANT " + String.join(", ", each.getValue()) + " ON " + on + " TO " + grantee((String) each.getKey().get(1))
+                    + (Boolean.TRUE.equals(each.getKey().get(2)) ? " WITH GRANT OPTION" : "");
+                if (grantor.equals(access.owner())) {
+                    statements.add(grant);
+                } else if (schema == null || hasUsage(schema, grantor)) {
+                    statements.add("SET ROLE " + identifier(grantor) + ";\n" + grant + ";\nRESET ROLE");
+                } else {
+                    // The role lost USAGE on the schema after it granted the privilege, which PostgreSQL keeps.
+                    statements.add("GRANT USAGE ON SCHEMA " + quotedSchema + " TO " + identifier(grantor) + ";\nSET ROLE " + identifier(grantor) + ";\n" + grant
+                        + ";\nRESET ROLE;\nREVOKE USAGE ON SCHEMA " + quotedSchema + " FROM " + identifier(grantor));
+                }
+            }
+        }
+        return String.join(";\n", statements);
+    }
+
+    /**
+     * The privileges on the object's schema, when the file states any, which come before the privileges on the object: a role that grants a privilege on it
+     * through a grant option needs {@code USAGE} on the schema.
+     */
+    private static List<RenderedObject.Id> schemaGrant(DatabaseObject object, RenderedObject statement)
+    {
+        if (object instanceof Schema || statement.schema().isEmpty()) {
+            return List.of();
+        }
+        return List.of(new RenderedObject.Id(StatementKind.GRANT, statement.schema(), statement.schema(), "SCHEMA " + object.name().quotedSchema()));
+    }
+
+    /** Whether the schema's privileges give the role {@code USAGE}, itself or through {@code PUBLIC}, or it owns the schema. */
+    private static boolean hasUsage(Access schema, String role)
+    {
+        return schema.owner().equals(role) || schema.privileges().stream()
+            .anyMatch(privilege -> privilege.privilege().equals("USAGE") && (privilege.grantee().equals(role) || privilege.grantee().isEmpty()));
+    }
+
+    private static String privilege(Access.Privilege privilege)
+    {
+        Identifier column = privilege.column();
+        return privilege.privilege() + (column == null ? "" : " (" + column.sql() + ")");
+    }
+
+    private static List<String> option(String role, Access.Privilege privilege)
+    {
+        Identifier column = privilege.column();
+        return List.of(role, privilege.privilege(), column == null ? "" : column.name());
+    }
+
+    private static String grantee(String role)
+    {
+        return role.isEmpty() ? "PUBLIC" : identifier(role);
+    }
+
+    private static String policy(Table table, Table.Policy policy)
+    {
+        return "CREATE POLICY " + policy.name().sql() + " ON " + table.name().sql() + " AS " + (policy.permissive() ? "PERMISSIVE" : "RESTRICTIVE") + " FOR " + policy.command()
+            + " TO " + String.join(", ", policy.roles()) + (policy.using() == null ? "" : " USING (" + policy.using() + ")")
+            + (policy.withCheck() == null ? "" : " WITH CHECK (" + policy.withCheck() + ")");
+    }
+
+    /** The {@code setval} of a sequence that was used, or null for one in its initial state or whose value the loader could not read. */
+    private static @Nullable String setval(ObjectName sequence, @Nullable Long lastValue, boolean called, long start)
+    {
+        if (lastValue == null || (!called && lastValue == start)) {
+            return null;
+        }
+        return "SELECT pg_catalog.setval(" + literal(sequence.sql()) + ", " + lastValue + ", " + called + ")";
     }
 
     /** The session settings that the file starts with, see {@link RenderOptions#sessionPreamble()}. */

@@ -114,6 +114,7 @@ abstract class MySqlGoldenSuite
         return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
             .foreignServerOptions(false).extensionVersions(false).sessionPreamble(false)
             .separateConstraints(false).inheritedColumns(true).foreignTableOptions(false).systemObjects(true)
+            .owners(false).grants(false).rowLevelSecurity(false).sequenceValues(false)
             .views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
             .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }

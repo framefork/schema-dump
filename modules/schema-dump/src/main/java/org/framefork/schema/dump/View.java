@@ -21,10 +21,18 @@ import org.jspecify.annotations.Nullable;
  * @param options the options of a PostgreSQL view, such as {@code security_barrier}, or the storage parameters of a materialized view, in their order,
  *     without the check option
  * @param checkOption the check option of a view, or null when it has none
+ * @param access the owner and privileges on PostgreSQL, see {@link Access}; null on MySQL and for a model built without them
  */
 public record View(ObjectName name, boolean materialized, List<Column> columns, @Nullable String definition, List<Index> indexes, @Nullable String comment, boolean dependency,
-    List<Reference> dependsOn, @Nullable String showCreate, @Nullable String definer, List<CatalogOption> options, @Nullable CheckOption checkOption) implements DatabaseObject
+    List<Reference> dependsOn, @Nullable String showCreate, @Nullable String definer, List<CatalogOption> options, @Nullable CheckOption checkOption, @Nullable Access access) implements DatabaseObject
 {
+
+    /** Without access. */
+    public View(ObjectName name, boolean materialized, List<Column> columns, @Nullable String definition, List<Index> indexes, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
+        @Nullable String showCreate, @Nullable String definer, List<CatalogOption> options, @Nullable CheckOption checkOption)
+    {
+        this(name, materialized, columns, definition, indexes, comment, dependency, dependsOn, showCreate, definer, options, checkOption, null);
+    }
 
     public View
     {

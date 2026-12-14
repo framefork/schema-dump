@@ -50,7 +50,8 @@ class RenderedFileTest
         assertThat(RenderedFile.sorted(objects, RenderOrder.CANONICAL)).extracting(RenderedObject::name).containsExactlyElementsOf(names(StatementKind.SCHEMA,
             StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.SEQUENCE, StatementKind.TABLE, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW,
             StatementKind.MATERIALIZED_VIEW, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER, StatementKind.TRIGGER,
-            StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.INDEX, StatementKind.GRANT));
+            StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.INDEX, StatementKind.SEQUENCE_VALUE, StatementKind.POLICY,
+            StatementKind.GRANT));
     }
 
     /** Two statements of every kind, {@code a_<kind>} and {@code b_<kind>}, in the schema {@code app}, those of another object belonging to {@code app.t}. */
@@ -191,8 +192,8 @@ class RenderedFileTest
         objects.add(RenderedObject.table("other", "a_table", "CREATE TABLE c"));
         List<String> expected = new ArrayList<>(names(StatementKind.SCHEMA, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER,
             StatementKind.SEQUENCE, StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.TABLE, StatementKind.CONSTRAINT, StatementKind.INDEX, StatementKind.FOREIGN_KEY,
-            StatementKind.SEQUENCE_OWNER, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW, StatementKind.MATERIALIZED_VIEW, StatementKind.TRIGGER,
-            StatementKind.RULE, StatementKind.GRANT).stream().map(name -> "app." + name).toList());
+            StatementKind.SEQUENCE_OWNER, StatementKind.SEQUENCE_VALUE, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW, StatementKind.MATERIALIZED_VIEW, StatementKind.TRIGGER,
+            StatementKind.RULE, StatementKind.POLICY, StatementKind.GRANT).stream().map(name -> "app." + name).toList());
         expected.add(expected.indexOf("app.b_table") + 1, "other.a_table");
         Random random = new Random(11);
         for (int i = 0; i < 10; i++) {
@@ -250,7 +251,7 @@ class RenderedFileTest
         assertThat(Arrays.asList(StatementKind.values()).subList(0, modelKinds.size())).isEqualTo(modelKinds);
         assertThat(Arrays.stream(StatementKind.values()).filter(StatementKind::ownedByAnother).toList())
             .containsExactly(StatementKind.TRIGGER, StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.INDEX,
-                StatementKind.GRANT);
+                StatementKind.SEQUENCE_VALUE, StatementKind.POLICY, StatementKind.GRANT);
     }
 
     @Test

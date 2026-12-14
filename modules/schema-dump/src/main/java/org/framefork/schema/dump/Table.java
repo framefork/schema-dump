@@ -33,11 +33,25 @@ import org.jspecify.annotations.Nullable;
  * @param ofType the composite type of a PostgreSQL typed table, created with {@code OF}, which gives it its columns; null for any other table
  * @param foreignOptions the options of a PostgreSQL foreign table, such as the {@code table_name} it reads, in their order; empty for any other table. The
  *     options of its columns are not loaded.
+ * @param access the owner and privileges on PostgreSQL, see {@link Access}; null on MySQL and for a model built without them
+ * @param rowSecurity whether PostgreSQL enforces row-level security on the table, its {@code ENABLE ROW LEVEL SECURITY}
+ * @param forceRowSecurity whether it enforces it on the table's owner too, its {@code FORCE ROW LEVEL SECURITY}
+ * @param policies the row-level security policies of a PostgreSQL table, by name
  */
 public record Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
     List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
-    @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType, List<CatalogOption> foreignOptions) implements DatabaseObject
+    @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType, List<CatalogOption> foreignOptions, @Nullable Access access, boolean rowSecurity,
+    boolean forceRowSecurity, List<Policy> policies) implements DatabaseObject
 {
+
+    /** Without access, rowSecurity, forceRowSecurity, policies. */
+    public Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server, List<Column> columns,
+        List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String showCreate,
+        @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType, List<CatalogOption> foreignOptions)
+    {
+        this(name, type, unlogged, partition, partitionBound, partitionKey, server, columns, constraints, indexes, parents, comment, dependency, dependsOn, showCreate, autoIncrement, options, ofType,
+            foreignOptions, null, false, false, List.of());
+    }
 
     /** A table that is not a typed table. */
     public Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
@@ -57,6 +71,7 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
         dependsOn = List.copyOf(dependsOn);
         options = List.copyOf(options);
         foreignOptions = List.copyOf(foreignOptions);
+        policies = List.copyOf(policies);
     }
 
     @Override
@@ -122,6 +137,29 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
             @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit)
         {
             this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, true, true, false);
+        }
+    }
+
+    /**
+     * A row-level security policy of a PostgreSQL table.
+     *
+     * @param name the policy's name
+     * @param permissive whether it is permissive, so any permissive policy lets a row through; false for a restrictive one, which every row must pass
+     * @param command the command it applies to: {@code ALL}, {@code SELECT}, {@code INSERT}, {@code UPDATE} or {@code DELETE}
+     * @param roles the roles it applies to, or {@code PUBLIC}, as SQL identifiers
+     * @param using the expression rows must pass to be seen, as the database prints it, or null
+     * @param withCheck the expression new rows must pass, as the database prints it, or null
+     * @param dependsOn the objects that its expressions use, as {@link DatabaseObject#dependsOn()} records them; its table's {@code dependsOn} does not
+     *     hold them, as a file creates the policy after everything else
+     */
+    public record Policy(Identifier name, boolean permissive, String command, List<String> roles, @Nullable String using, @Nullable String withCheck,
+        List<Reference> dependsOn)
+    {
+
+        public Policy
+        {
+            roles = List.copyOf(roles);
+            dependsOn = List.copyOf(dependsOn);
         }
     }
 

@@ -12,9 +12,16 @@ import org.jspecify.annotations.Nullable;
  * @param dependency see {@link DatabaseObject#dependency()}: a MySQL schema that the load options leave out of their kinds, loaded for the default
  *     collation that the routines need
  * @param dependsOn see {@link DatabaseObject#dependsOn()}
+ * @param access the owner and privileges on PostgreSQL, see {@link Access}; null on MySQL and for a model built without them
  */
-public record Schema(ObjectName name, @Nullable String comment, @Nullable String defaultCollation, boolean dependency, List<Reference> dependsOn) implements DatabaseObject
+public record Schema(ObjectName name, @Nullable String comment, @Nullable String defaultCollation, boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
+
+    /** Without access. */
+    public Schema(ObjectName name, @Nullable String comment, @Nullable String defaultCollation, boolean dependency, List<Reference> dependsOn)
+    {
+        this(name, comment, defaultCollation, dependency, dependsOn, null);
+    }
 
     public Schema
     {

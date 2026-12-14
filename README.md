@@ -108,6 +108,10 @@ schemas as dependencies, because the routines take their default collation from 
 | `inheritedColumns` | off | PostgreSQL: an inheritance child states the columns and constraints it inherits too. Off, it states what it changes on them; a partition states every column, without its identity. |
 | `foreignTableOptions` | on | PostgreSQL: the options of a foreign table, such as `table_name`. The options of its columns are not dumped. |
 | `systemObjects` | off | PostgreSQL: the file holds the dependency objects of `pg_catalog` and `information_schema`, such as `information_schema.cardinal_number`. |
+| `owners` | off | PostgreSQL: the file sets the owner of each object with `ALTER … OWNER TO` after its statement. The file creates no roles, so the roles have to exist where it loads. |
+| `grants` | off | PostgreSQL: `REVOKE` and `GRANT` statements at the end of the file, for how the privileges on each object and column differ from the initial ones. See below. |
+| `rowLevelSecurity` | off | PostgreSQL: `ENABLE` and `FORCE ROW LEVEL SECURITY` on the tables that have it, and their policies after the functions and views. |
+| `sequenceValues` | off | PostgreSQL: the file sets the value of each sequence and identity column that was used, with `SELECT pg_catalog.setval(…)`, so the next value follows the last one the source gave. |
 
 On MySQL, the view mode `SIGNATURES` needs the column annotations above every view, because the placeholder select states no types. The renderer checks each view, so it fails only when the model holds
 at least one view that the `columnAnnotations` option leaves out.
@@ -130,6 +134,10 @@ RenderOptions.builder()
     .inheritedColumns(true)
     .foreignTableOptions(false)
     .systemObjects(true)
+    .owners(false)
+    .grants(false)
+    .rowLevelSecurity(false)
+    .sequenceValues(false)
     .views(CodeMode.SIGNATURES)
     .routines(CodeMode.SIGNATURES)
     .annotations(true)
@@ -141,6 +149,16 @@ RenderOptions.builder()
 
 The matching load options are `unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)`, so a user without the privileges to read the code still gets the signatures, and the kinds
 `SCHEMA`, `TYPE`, `DOMAIN`, `SEQUENCE`, `TABLE`, `FUNCTION`, `PROCEDURE`, `VIEW` and `MATERIALIZED_VIEW`.
+
+### Owners and privileges
+
+The `owners`, `grants` and `rowLevelSecurity` options name roles, and the file creates none: the roles have to exist in the database that the file loads into. The `grants` option states
+how the privileges differ from the ones the object has without any `GRANT` or `REVOKE`: for an object that every new database has, such as the schema `public`, its initial privileges
+(`pg_init_privs`), else the default ones of its kind. It covers the privileges on an identity column's sequence too. A privilege that a role granted through a grant option is granted as
+that role, with `SET ROLE`, so the role that loads the file needs to be able to set it, as a superuser can. When the schema's privileges show that such a role has no `USAGE` on
+the object's schema, neither itself nor through `PUBLIC`, as when it lost it after it granted, the file grants it `USAGE` before that grant and revokes it right after, so the schema
+ends with the privileges it has in the source. Without `owners`, the role that loads the file owns the objects, so a privilege
+revoked from the source's owner is not revoked from it, and the privileges that the owner granted have it as their grantor.
 
 ### Serial sequences
 
@@ -169,7 +187,8 @@ MySQL needs these privileges:
 Without `SHOW VIEW` or `SHOW_ROUTINE`, the load fails by default. With `unreadableDefinitions(SIGNATURES)`, the model holds such an object with its signature only. You can also leave out the views and
 routines with the `kinds` option.
 
-PostgreSQL needs a role that can connect. The catalog shows every definition to such a role, so `unreadableDefinitions` changes nothing there.
+PostgreSQL needs a role that can connect. The catalog shows every definition to such a role, so `unreadableDefinitions` changes nothing there. Only the value of a sequence needs privileges: the model
+holds it for the sequences on which the role has `SELECT`, in schemas on which it has `USAGE`, and the `sequenceValues` option leaves the others out.
 
 ## The file
 
@@ -177,7 +196,7 @@ The file holds one statement per object, qualified by its schema, with a blank l
 
 - `LOAD`, the default, puts every object after its schema and after the objects of the file that it needs along the model's edges (`dependsOn`). Foreign keys and the ownership of a sequence
   do not delay an object, so tables that reference each other are no cycle. Where the edges leave a choice, the objects come by kind (schemas, extensions, foreign-data wrappers, foreign
-  servers, sequences, types, domains, tables, functions, procedures, views, materialized views, triggers, rules), then by schema, then by table for triggers and rules, then by name. Sequences
+  servers, sequences, types, domains, tables, functions, procedures, views, materialized views, triggers, rules, policies, grants), then by schema, then by table for triggers and rules, then by name. Sequences
   come before types, because PostgreSQL refuses a sequence with the name of a type in its schema. When objects need each other in a cycle, the renderer fails and names the cycle.
 - `CANONICAL` goes by kind (schemas, types, domains, sequences, tables, functions, procedures, views, materialized views, extensions, foreign-data wrappers, foreign servers, triggers,
   rules), then by schema, then by table for triggers and rules, then by name, whatever the edges say. An object's place depends only on its own kind and name, which keeps diffs between two
@@ -235,7 +254,9 @@ complete.
 - PostgreSQL prints the select of a view of bare `VALUES` as `FROM (VALUES …) "*VALUES*"`, and prints it as `FROM ( VALUES …)` once that select is loaded again. A file with such a view
   loads, and the database it loads into renders it with that one difference, the same meaning. From there on it renders the same however often it is loaded again.
 - PostgreSQL: the options of a foreign table's columns are not dumped; the options of the foreign table itself are.
-- The file holds no events, grants, owners, row-level security policies, user mappings, event triggers, publications or statistics objects. It never holds the objects that an extension
+- The file holds no events, user mappings, event triggers, publications or statistics objects, and no roles: the `owners`, `grants` and `rowLevelSecurity` options need the roles to exist
+  where it loads. It holds no default privileges (`ALTER DEFAULT PRIVILEGES`) and no privileges on the database itself or on the objects outside the loaded schemas, apart from the foreign
+  servers and wrappers. It never holds the objects that an extension
   creates, unless the `extensionObjects` load option reads them, and then they clash with the extension's own `CREATE EXTENSION`. It holds no objects outside the loaded schemas, apart from
   the dependencies and the foreign servers and wrappers that the foreign tables use.
 - A MySQL routine loads as it did only in the SQL mode it was created with, and the file does not state that mode. With the routine mode `FULL`, the renderer fails on a MySQL routine that is not

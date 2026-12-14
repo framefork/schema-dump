@@ -15,10 +15,18 @@ import org.jspecify.annotations.Nullable;
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
  * @param dependsOn see {@link DatabaseObject#dependsOn()}
+ * @param access the owner and privileges on PostgreSQL, see {@link Access}; null on MySQL and for a model built without them
  */
 public record Domain(ObjectName name, DataType baseType, @Nullable String collation, boolean notNull, List<Check> checks, @Nullable String defaultValue,
-    @Nullable String comment, boolean dependency, List<Reference> dependsOn) implements DatabaseObject
+    @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
+
+    /** Without access. */
+    public Domain(ObjectName name, DataType baseType, @Nullable String collation, boolean notNull, List<Check> checks, @Nullable String defaultValue, @Nullable String comment, boolean dependency,
+        List<Reference> dependsOn)
+    {
+        this(name, baseType, collation, notNull, checks, defaultValue, comment, dependency, dependsOn, null);
+    }
 
     public Domain
     {

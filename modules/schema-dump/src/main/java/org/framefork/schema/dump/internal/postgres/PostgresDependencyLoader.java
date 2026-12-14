@@ -101,6 +101,10 @@ final class PostgresDependencyLoader
             FROM pg_rewrite w
             JOIN pg_class t ON t.oid = w.ev_class
             UNION ALL
+            SELECT 'pg_policy'::regclass, p.oid, 'TABLE', t.relnamespace, t.relname, NULL, 0::oid, 'POLICY', p.polname
+            FROM pg_policy p
+            JOIN pg_class t ON t.oid = p.polrelid
+            UNION ALL
             SELECT 'pg_trigger'::regclass, g.oid, 'TRIGGER', t.relnamespace, g.tgname, t.relname, 0::oid, NULL, NULL
             FROM pg_trigger g
             JOIN pg_class t ON t.oid = g.tgrelid
@@ -207,8 +211,13 @@ final class PostgresDependencyLoader
                 case View view -> withParts(view, parts);
                 default -> object;
             };
-            // The object holds the edges of its parts too, also of those that it does not hold as such, as the index of a constraint.
-            addedToParts.getOrDefault(key, Map.of()).values().forEach(more::addAll);
+            // The object holds the edges of its parts too, also of those that it does not hold as such, as the index of a constraint, but not of its policies,
+            // which a file creates after everything else.
+            addedToParts.getOrDefault(key, Map.of()).forEach((part, references) -> {
+                if (!part.startsWith("POLICY:")) {
+                    more.addAll(references);
+                }
+            });
             if (more.isEmpty()) {
                 result.add(withParts);
                 continue;
@@ -239,9 +248,23 @@ final class PostgresDependencyLoader
                 constraint.referencedTableInDefinition(), constraint.index(), constraint.matchingUniqueIndexes(), constraint.implicit(), constraint.local(), constraint.validated(),
                 constraint.fromParentTable(), merged(constraint.dependsOn(), own));
         }).toList();
+        List<Table.Policy> policies = table.policies().stream().map(policy -> {
+            List<Reference> own = parts.remove("POLICY:" + policy.name().name());
+            return own == null ? policy : new Table.Policy(policy.name(), policy.permissive(), policy.command(), policy.roles(), policy.using(), policy.withCheck(),
+                merged(policy.dependsOn(), own));
+        }).toList();
+        Table result = withParts(table, constraints, indexes, table.dependsOn());
+        return new Table(result.name(), result.type(), result.unlogged(), result.partition(), result.partitionBound(), result.partitionKey(), result.server(), result.columns(),
+            result.constraints(), result.indexes(), result.parents(), result.comment(), result.dependency(), result.dependsOn(), result.showCreate(), result.autoIncrement(),
+            result.options(), result.ofType(), result.foreignOptions(), result.access(), result.rowSecurity(), result.forceRowSecurity(), policies);
+    }
+
+    /** The table with other constraints, indexes and edges. */
+    static Table withParts(Table table, List<Table.Constraint> constraints, List<Index> indexes, List<Reference> dependsOn)
+    {
         return new Table(table.name(), table.type(), table.unlogged(), table.partition(), table.partitionBound(), table.partitionKey(), table.server(), table.columns(),
-            constraints, indexes, table.parents(), table.comment(), table.dependency(), table.dependsOn(), table.showCreate(), table.autoIncrement(), table.options(),
-            table.ofType(), table.foreignOptions());
+            constraints, indexes, table.parents(), table.comment(), table.dependency(), dependsOn, table.showCreate(), table.autoIncrement(), table.options(),
+            table.ofType(), table.foreignOptions(), table.access(), table.rowSecurity(), table.forceRowSecurity(), table.policies());
     }
 
     /** The view with the edges of its indexes, which it takes out of {@code parts}. */
@@ -251,7 +274,7 @@ final class PostgresDependencyLoader
             return view;
         }
         return new View(view.name(), view.materialized(), view.columns(), view.definition(), view.indexes().stream().map(index -> withParts(index, parts)).toList(),
-            view.comment(), view.dependency(), view.dependsOn(), view.showCreate(), view.definer(), view.options(), view.checkOption());
+            view.comment(), view.dependency(), view.dependsOn(), view.showCreate(), view.definer(), view.options(), view.checkOption(), view.access());
     }
 
     private static Index withParts(Index index, Map<String, List<Reference>> parts)
@@ -308,7 +331,7 @@ final class PostgresDependencyLoader
     }
 
     /** The input argument types of the routines, by their OIDs, as {@link Routine#argumentTypes()} holds them. */
-    private static Map<Long, List<DataType>> argumentTypes(PostgresCatalog catalog, Set<Long> routines) throws SQLException
+    static Map<Long, List<DataType>> argumentTypes(PostgresCatalog catalog, Set<Long> routines) throws SQLException
     {
         Map<Long, List<Long>> typeOids = new LinkedHashMap<>();
         catalog.byOid(ARGUMENT_TYPES, routines, row -> {
@@ -328,28 +351,27 @@ final class PostgresDependencyLoader
     static DatabaseObject withDependsOn(DatabaseObject object, List<Reference> dependsOn)
     {
         return switch (object) {
-            case Schema schema -> new Schema(schema.name(), schema.comment(), schema.defaultCollation(), schema.dependency(), dependsOn);
-            case EnumType type -> new EnumType(type.name(), type.labels(), type.comment(), type.dependency(), dependsOn);
-            case CompositeType type -> new CompositeType(type.name(), type.attributes(), type.comment(), type.dependency(), dependsOn);
+            case Schema schema -> new Schema(schema.name(), schema.comment(), schema.defaultCollation(), schema.dependency(), dependsOn, schema.access());
+            case EnumType type -> new EnumType(type.name(), type.labels(), type.comment(), type.dependency(), dependsOn, type.access());
+            case CompositeType type -> new CompositeType(type.name(), type.attributes(), type.comment(), type.dependency(), dependsOn, type.access());
             case RangeType range -> new RangeType(range.name(), range.subtype(), range.multirange(), range.multirangeSelected(), range.arrayType(), range.comment(),
-                range.dependency(), dependsOn);
+                range.dependency(), dependsOn, range.access());
             case Domain domain -> new Domain(domain.name(), domain.baseType(), domain.collation(), domain.notNull(), domain.checks(), domain.defaultValue(), domain.comment(),
-                domain.dependency(), dependsOn);
+                domain.dependency(), dependsOn, domain.access());
             case Sequence sequence -> new Sequence(sequence.name(), sequence.dataType(), sequence.start(), sequence.increment(), sequence.minValue(), sequence.maxValue(),
-                sequence.cycle(), sequence.serialColumnTables(), sequence.comment(), sequence.dependency(), dependsOn, sequence.cache(), sequence.ownedBy());
-            case Table table -> new Table(table.name(), table.type(), table.unlogged(), table.partition(), table.partitionBound(), table.partitionKey(), table.server(),
-                table.columns(), table.constraints(), table.indexes(), table.parents(), table.comment(), table.dependency(), dependsOn, table.showCreate(), table.autoIncrement(),
-                table.options(), table.ofType(), table.foreignOptions());
+                sequence.cycle(), sequence.serialColumnTables(), sequence.comment(), sequence.dependency(), dependsOn, sequence.cache(), sequence.ownedBy(), sequence.access(),
+                sequence.lastValue(), sequence.called());
+            case Table table -> withParts(table, table.constraints(), table.indexes(), dependsOn);
             case View view -> new View(view.name(), view.materialized(), view.columns(), view.definition(), view.indexes(), view.comment(), view.dependency(), dependsOn,
-                view.showCreate(), view.definer(), view.options(), view.checkOption());
+                view.showCreate(), view.definer(), view.options(), view.checkOption(), view.access());
             case Routine routine -> new Routine(routine.name(), routine.type(), routine.parameters(), routine.returnType(), routine.returnsSet(), routine.rowType(),
                 routine.overload(), routine.argumentOrder(), routine.aggregate(), routine.definition(), routine.definitionArguments(), routine.definitionResult(),
-                routine.sqlBody(), routine.comment(), routine.dependency(), dependsOn, routine.language(), routine.sqlMode());
+                routine.sqlBody(), routine.comment(), routine.dependency(), dependsOn, routine.language(), routine.sqlMode(), routine.access());
             case Extension extension -> new Extension(extension.name(), extension.version(), extension.comment(), extension.dependency(), dependsOn);
             case ForeignDataWrapper wrapper -> new ForeignDataWrapper(wrapper.name(), wrapper.handler(), wrapper.validator(), wrapper.options(), wrapper.comment(),
-                wrapper.dependency(), dependsOn);
+                wrapper.dependency(), dependsOn, wrapper.access());
             case ForeignServer server -> new ForeignServer(server.name(), server.wrapper(), server.type(), server.version(), server.options(), server.comment(),
-                server.dependency(), dependsOn);
+                server.dependency(), dependsOn, server.access());
             case Trigger trigger -> new Trigger(trigger.name(), trigger.table(), trigger.definition(), trigger.state(), trigger.constraint(), trigger.comment(),
                 trigger.dependency(), dependsOn, trigger.clonedFrom());
             case Rule rule -> new Rule(rule.name(), rule.table(), rule.definition(), rule.state(), rule.comment(), rule.dependency(), dependsOn);

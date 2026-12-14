@@ -279,7 +279,7 @@ public final class PostgresLoader
         if (kinds.contains(ObjectKind.RULE)) {
             objects.addAll(PostgresTriggerLoader.rules(catalog, selectedOids));
         }
-        List<DatabaseObject> withEdges = new ArrayList<>(PostgresDependencyLoader.withEdges(catalog, schemas, objects));
+        List<DatabaseObject> withEdges = new ArrayList<>(PostgresDependencyLoader.withEdges(catalog, schemas, PostgresAccessLoader.withAccess(catalog, schemas, objects)));
         if (kinds.contains(ObjectKind.EXTENSION) && options.dependencies() == DependencyLoadMode.LOAD) {
             withEdges.addAll(PostgresForeignLoader.dependencyExtensions(catalog, withEdges));
         }

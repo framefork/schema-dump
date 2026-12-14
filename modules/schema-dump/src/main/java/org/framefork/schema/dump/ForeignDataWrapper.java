@@ -14,10 +14,17 @@ import org.jspecify.annotations.Nullable;
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
  * @param dependsOn see {@link DatabaseObject#dependsOn()}
+ * @param access the owner and privileges on PostgreSQL, see {@link Access}; null on MySQL and for a model built without them
  */
 public record ForeignDataWrapper(ObjectName name, @Nullable ObjectName handler, @Nullable ObjectName validator, List<CatalogOption> options, @Nullable String comment,
-    boolean dependency, List<Reference> dependsOn) implements DatabaseObject
+    boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
+
+    /** Without access. */
+    public ForeignDataWrapper(ObjectName name, @Nullable ObjectName handler, @Nullable ObjectName validator, List<CatalogOption> options, @Nullable String comment, boolean dependency, List<Reference> dependsOn)
+    {
+        this(name, handler, validator, options, comment, dependency, dependsOn, null);
+    }
 
     public ForeignDataWrapper
     {

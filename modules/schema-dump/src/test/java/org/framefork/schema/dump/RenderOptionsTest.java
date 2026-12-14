@@ -26,12 +26,13 @@ class RenderOptionsTest
         assertThat(options.mysqlProcedurePlaceholderMessage()).isEqualTo("body not dumped");
         assertThat(List.of(options.fullAggregates(), options.viewOptions(), options.sequenceOptions(), options.typedTables(), options.notNullConstraints())).containsOnly(true);
         assertThat(List.of(options.sessionPreamble(), options.separateConstraints(), options.foreignTableOptions())).containsOnly(true);
-        assertThat(List.of(options.foreignServerOptions(), options.extensionVersions(), options.inheritedColumns(), options.systemObjects())).containsOnly(false);
+        assertThat(List.of(options.foreignServerOptions(), options.extensionVersions(), options.inheritedColumns(), options.systemObjects(), options.owners(), options.grants(),
+            options.rowLevelSecurity(), options.sequenceValues())).containsOnly(false);
         assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
         assertThat(options).hasToString("RenderOptions[order=LOAD, views=FULL, routines=FULL, annotations=false, columnAnnotations=none, dependencies=RENDER, stripAutoIncrement=true,"
             + " stripTableOptions=false, definer=KEEP, mysqlProcedurePlaceholderMessage=body not dumped, fullAggregates=true, viewOptions=true, sequenceOptions=true,"
             + " typedTables=true, notNullConstraints=true, foreignServerOptions=false, extensionVersions=false, sessionPreamble=true, separateConstraints=true,"
-            + " inheritedColumns=false, foreignTableOptions=true, systemObjects=false]");
+            + " inheritedColumns=false, foreignTableOptions=true, systemObjects=false, owners=false, grants=false, rowLevelSecurity=false, sequenceValues=false]");
     }
 
     @Test

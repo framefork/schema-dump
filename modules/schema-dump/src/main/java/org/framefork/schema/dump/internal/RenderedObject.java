@@ -63,6 +63,12 @@ public record RenderedObject(StatementKind kind, String schema, String parent, S
         return new RenderedObject(kind, schema, parent, name, headerLines, statement, dependsOn);
     }
 
+    /** The statement with another text. */
+    public RenderedObject withStatement(String statement)
+    {
+        return new RenderedObject(kind, schema, parent, name, headerLines, statement, dependsOn);
+    }
+
     /** The statement with other header lines. */
     public RenderedObject withHeaderLines(List<String> headerLines)
     {

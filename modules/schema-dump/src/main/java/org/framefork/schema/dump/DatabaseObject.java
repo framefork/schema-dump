@@ -25,6 +25,12 @@ public sealed interface DatabaseObject permits Schema, EnumType, CompositeType, 
      */
     boolean dependency();
 
+    /** Who owns the object and who may use it, or null when the model does not say: on MySQL, and for the kinds of objects that have no owner. */
+    default @Nullable Access access()
+    {
+        return null;
+    }
+
     /** Whether the loader could read the object's full definition, or only its signature. */
     default boolean definitionReadable()
     {

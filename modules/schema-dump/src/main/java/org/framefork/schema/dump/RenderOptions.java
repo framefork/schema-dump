@@ -9,8 +9,8 @@ import java.util.function.Predicate;
  * equality.
  *
  * <p>The defaults give a file of the code as the database prints it, in an order that loads into an empty database: views and routines in full, no
- * annotations, the dependency objects, the {@code AUTO_INCREMENT} counters, the options of foreign servers and the versions of extensions left out, and
- * everything else kept.
+ * annotations, the dependency objects, the {@code AUTO_INCREMENT} counters, the options of foreign servers, the versions of extensions, and the owners,
+ * privileges, row-level security and sequence values left out, and everything else kept.
  */
 public final class RenderOptions
 {
@@ -41,6 +41,10 @@ public final class RenderOptions
     private final boolean inheritedColumns;
     private final boolean foreignTableOptions;
     private final boolean systemObjects;
+    private final boolean owners;
+    private final boolean grants;
+    private final boolean rowLevelSecurity;
+    private final boolean sequenceValues;
 
     private RenderOptions(Builder builder)
     {
@@ -67,6 +71,10 @@ public final class RenderOptions
         this.inheritedColumns = builder.inheritedColumns;
         this.foreignTableOptions = builder.foreignTableOptions;
         this.systemObjects = builder.systemObjects;
+        this.owners = builder.owners;
+        this.grants = builder.grants;
+        this.rowLevelSecurity = builder.rowLevelSecurity;
+        this.sequenceValues = builder.sequenceValues;
     }
 
     /**
@@ -282,6 +290,45 @@ public final class RenderOptions
         return systemObjects;
     }
 
+    /**
+     * Whether a PostgreSQL file sets the owner of each object, with {@code ALTER … OWNER TO}. The file creates no roles: the roles have to exist in the
+     * database it loads into. Off by default.
+     */
+    public boolean owners()
+    {
+        return owners;
+    }
+
+    /**
+     * Whether a PostgreSQL file states how the privileges on each object differ from the ones it has without any, with {@code GRANT} and {@code REVOKE}
+     * statements at its end. A privilege that a role granted through a grant option is granted as that role, with {@code SET ROLE}. The file creates no
+     * roles: the roles have to exist in the database it loads into. Without {@link #owners()}, the role that loads the file owns the objects, so a
+     * privilege revoked from the owner stays revoked only from the source's owner, and a privilege that the owner granted is granted by the role that
+     * loads the file. Off by default.
+     */
+    public boolean grants()
+    {
+        return grants;
+    }
+
+    /**
+     * Whether a PostgreSQL file enables row-level security on the tables that have it, with {@code ENABLE} and {@code FORCE ROW LEVEL SECURITY},
+     * and creates their policies at its end. A policy that names roles needs them in the database the file loads into. Off by default.
+     */
+    public boolean rowLevelSecurity()
+    {
+        return rowLevelSecurity;
+    }
+
+    /**
+     * Whether a PostgreSQL file sets the value of each sequence and identity column that was used, with {@code SELECT setval(…)}, so the next
+     * value follows the last one the source gave. Off by default: two files of a database in use stay the same.
+     */
+    public boolean sequenceValues()
+    {
+        return sequenceValues;
+    }
+
     @Override
     public String toString()
     {
@@ -290,7 +337,8 @@ public final class RenderOptions
             + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + ", fullAggregates=" + fullAggregates + ", viewOptions=" + viewOptions
             + ", sequenceOptions=" + sequenceOptions + ", typedTables=" + typedTables + ", notNullConstraints=" + notNullConstraints + ", foreignServerOptions="
             + foreignServerOptions + ", extensionVersions=" + extensionVersions + ", sessionPreamble=" + sessionPreamble + ", separateConstraints=" + separateConstraints
-            + ", inheritedColumns=" + inheritedColumns + ", foreignTableOptions=" + foreignTableOptions + ", systemObjects=" + systemObjects + "]";
+            + ", inheritedColumns=" + inheritedColumns + ", foreignTableOptions=" + foreignTableOptions + ", systemObjects=" + systemObjects + ", owners=" + owners
+            + ", grants=" + grants + ", rowLevelSecurity=" + rowLevelSecurity + ", sequenceValues=" + sequenceValues + "]";
     }
 
     /** Builds {@link RenderOptions}. */
@@ -320,6 +368,10 @@ public final class RenderOptions
         private boolean inheritedColumns;
         private boolean foreignTableOptions = true;
         private boolean systemObjects;
+        private boolean owners;
+        private boolean grants;
+        private boolean rowLevelSecurity;
+        private boolean sequenceValues;
 
         private Builder()
         {
@@ -464,6 +516,30 @@ public final class RenderOptions
         public Builder systemObjects(boolean systemObjects)
         {
             this.systemObjects = systemObjects;
+            return this;
+        }
+
+        public Builder owners(boolean owners)
+        {
+            this.owners = owners;
+            return this;
+        }
+
+        public Builder grants(boolean grants)
+        {
+            this.grants = grants;
+            return this;
+        }
+
+        public Builder rowLevelSecurity(boolean rowLevelSecurity)
+        {
+            this.rowLevelSecurity = rowLevelSecurity;
+            return this;
+        }
+
+        public Builder sequenceValues(boolean sequenceValues)
+        {
+            this.sequenceValues = sequenceValues;
             return this;
         }
 

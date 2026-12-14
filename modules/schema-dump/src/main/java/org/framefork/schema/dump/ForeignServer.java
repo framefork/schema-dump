@@ -15,10 +15,18 @@ import org.jspecify.annotations.Nullable;
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
  * @param dependsOn see {@link DatabaseObject#dependsOn()}
+ * @param access the owner and privileges on PostgreSQL, see {@link Access}; null on MySQL and for a model built without them
  */
 public record ForeignServer(ObjectName name, Identifier wrapper, @Nullable String type, @Nullable String version, List<CatalogOption> options, @Nullable String comment,
-    boolean dependency, List<Reference> dependsOn) implements DatabaseObject
+    boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
+
+    /** Without access. */
+    public ForeignServer(ObjectName name, Identifier wrapper, @Nullable String type, @Nullable String version, List<CatalogOption> options, @Nullable String comment, boolean dependency,
+        List<Reference> dependsOn)
+    {
+        this(name, wrapper, type, version, options, comment, dependency, dependsOn, null);
+    }
 
     public ForeignServer
     {

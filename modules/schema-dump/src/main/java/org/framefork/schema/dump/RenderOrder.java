@@ -10,8 +10,8 @@ public enum RenderOrder
      * order the object's own statement, so tables that reference each other, or a sequence and the table that owns it, do not fail as a cycle.
      *
      * <p>Where the edges leave a choice, the objects come by kind (schemas, extensions, foreign-data wrappers, foreign servers, sequences, types, domains,
-     * tables, functions, procedures, views, materialized views, triggers, rules), then by schema, then by table for triggers and rules, then by name, in
-     * Unicode code point order. Sequences come before types, because PostgreSQL refuses a sequence with the name
+     * tables, functions, procedures, views, materialized views, triggers, rules, policies, grants), then by schema, then by table for triggers and rules,
+     * then by name, in Unicode code point order. Sequences come before types, because PostgreSQL refuses a sequence with the name
      * of a type in its schema, while the type loads after the sequence. When the objects of the file need each other in a cycle, the renderer fails with a
      * {@link SchemaRenderException} that names the cycle.
      */

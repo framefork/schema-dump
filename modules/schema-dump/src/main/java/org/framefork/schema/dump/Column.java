@@ -42,9 +42,26 @@ public record Column(Identifier name, DataType type, @Nullable String collation,
      * @param cache how many values a session takes at once
      * @param cycle whether it starts again when it reaches the end
      * @param dataType the type of its values, which is the column's type unless the sequence was altered
+     * @param lastValue the value it last gave, or its start value before it gave one; null when the loader may not read it
+     * @param called whether it gave {@link #lastValue()}, so its next value follows it
+     * @param access its owner, which is always its table's, and its privileges, see {@link Access}; null for a model built without them
      */
-    public record IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType)
+    public record IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType,
+        @Nullable Long lastValue, boolean called, @Nullable Access access)
     {
+
+        /** Without its access. */
+        public IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType,
+            @Nullable Long lastValue, boolean called)
+        {
+            this(name, start, increment, minValue, maxValue, cache, cycle, dataType, lastValue, called, null);
+        }
+
+        /** Without its value. */
+        public IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType)
+        {
+            this(name, start, increment, minValue, maxValue, cache, cycle, dataType, null, false);
+        }
     }
 
     /**
