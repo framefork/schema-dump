@@ -45,7 +45,8 @@ public final class RenderedFile
 
     /**
      * {@link RenderOrder#CANONICAL}: by {@link StatementKind} in declaration order, which for model objects is that of {@link ObjectKind} (schemas, types,
-     * domains, sequences, tables, functions, procedures, views, materialized views), then by schema, owner and name, in Unicode code point order, so the
+     * domains, sequences, tables, functions, procedures, views, materialized views, extensions, foreign-data wrappers, foreign servers, triggers, rules),
+     * then the statements of no model object (constraints, foreign keys, sequence owners, grants), then by schema, owner and name, in Unicode code point order, so the
      * order depends on no database collation.
      */
     public static final Comparator<RenderedObject> CANONICAL = Comparator.comparing(RenderedObject::kind)

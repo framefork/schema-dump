@@ -5,12 +5,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import org.assertj.core.api.InstanceOfAssertFactories;
+import org.framefork.schema.dump.CatalogOption;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Domain;
+import org.framefork.schema.dump.Extension;
+import org.framefork.schema.dump.ForeignDataWrapper;
+import org.framefork.schema.dump.ForeignServer;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
@@ -18,12 +22,14 @@ import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.RenderOrder;
 import org.framefork.schema.dump.Routine;
+import org.framefork.schema.dump.Rule;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Sequence;
 import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.internal.LoadEdges;
 import org.jspecify.annotations.Nullable;
@@ -301,6 +307,96 @@ class PostgresRendererTest
             : line.indexOf(" ("))))
             .containsExactly("CREATE SEQUENCE app.z_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;", "CREATE TABLE app.first", "CREATE TABLE app.second",
                 "CREATE TABLE app.z");
+    }
+
+    @Test
+    void aTriggerOrRuleFollowsItsTableWithItsStateAndComment()
+    {
+        Table table = table("t", List.of(), List.of());
+        Trigger trigger = new Trigger(name("app", "touch"), table.name(), "CREATE TRIGGER touch BEFORE UPDATE ON app.t FOR EACH ROW EXECUTE FUNCTION app.f()",
+            Trigger.FiringState.REPLICA, false, "keeps it fresh", false, List.of());
+        Rule rule = new Rule(name("app", "keep"), table.name(), "CREATE RULE keep AS\n    ON DELETE TO app.t DO INSTEAD NOTHING", Trigger.FiringState.DISABLED, null, false,
+            List.of());
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(rule, trigger, table));
+
+        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).isEqualTo("""
+            CREATE TABLE app.t ();
+
+            CREATE TRIGGER touch BEFORE UPDATE ON app.t FOR EACH ROW EXECUTE FUNCTION app.f();
+            ALTER TABLE app.t ENABLE REPLICA TRIGGER touch;
+            COMMENT ON TRIGGER touch ON app.t IS 'keeps it fresh';
+
+            CREATE RULE keep AS
+                ON DELETE TO app.t DO INSTEAD NOTHING;
+            ALTER TABLE app.t DISABLE RULE keep;
+            """);
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(rule, trigger)), RenderOptions.defaults())).isEmpty();
+    }
+
+    @Test
+    void anExtensionAndAForeignServerLeaveOutTheirVersionAndOptionsByDefault()
+    {
+        Extension extension = new Extension(name("app", "citext"), "1.6", "data type for case-insensitive character strings", false, List.of());
+        ObjectName wrapperName = new ObjectName("", "dummy", "", "dummy");
+        ForeignDataWrapper wrapper = new ForeignDataWrapper(wrapperName, null, null, List.of(), null, false, List.of());
+        ForeignServer server = new ForeignServer(new ObjectName("", "Dummy Server", "", "\"Dummy Server\""), new Identifier("dummy", "dummy"), null, "1",
+            List.of(new CatalogOption("host", "db.example"), new CatalogOption("Port", "5432")), "the server", false, List.of());
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(server, wrapper, extension, schema("app")));
+
+        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).isEqualTo("""
+            CREATE SCHEMA IF NOT EXISTS app;
+
+            CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA app;
+
+            CREATE FOREIGN DATA WRAPPER dummy;
+
+            CREATE SERVER "Dummy Server" VERSION '1' FOREIGN DATA WRAPPER dummy;
+            COMMENT ON SERVER "Dummy Server" IS 'the server';
+            """);
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().foreignServerOptions(true).extensionVersions(true).build()))
+            .contains("CREATE SERVER \"Dummy Server\" VERSION '1' FOREIGN DATA WRAPPER dummy OPTIONS (host 'db.example', \"Port\" '5432');",
+                "CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA app VERSION '1.6';");
+    }
+
+    @Test
+    void aHypotheticalSetAggregateStatesEveryOptionUnlessTheOptionsAskForTheShortForm()
+    {
+        DataType any = new DataType("\"any\"", name("pg_catalog", "any"), true, null);
+        DataType internal = new DataType("internal", name("pg_catalog", "internal"), true, null);
+        Routine.Aggregate aggregate = new Routine.Aggregate(name("pg_catalog", "ordered_set_transition_multi"), internal, name("pg_catalog", "rank_final"), null,
+            Routine.Aggregate.Kind.HYPOTHETICAL, 1, 0, true, Routine.Aggregate.Modify.READ_WRITE, null, null, null, null, null, Routine.Aggregate.Parallel.SAFE);
+        Routine ranked = new Routine(name("app", "ranked"), Routine.Type.AGGREGATE, List.of(new Routine.Parameter(null, Routine.Mode.VARIADIC, any, null)),
+            new DataType("bigint", name("pg_catalog", "int8"), false, null), false, null, null, 1, aggregate, null, null, null, null, null, false, List.of(), null, null);
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(ranked));
+
+        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).isEqualTo("CREATE AGGREGATE app.ranked(VARIADIC \"any\" ORDER BY VARIADIC \"any\")"
+            + " (SFUNC = pg_catalog.ordered_set_transition_multi, STYPE = internal, FINALFUNC = pg_catalog.rank_final, FINALFUNC_EXTRA, PARALLEL = SAFE, HYPOTHETICAL);\n");
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().fullAggregates(false).build())).isEqualTo("CREATE AGGREGATE app.ranked(VARIADIC \"any\")"
+            + " (SFUNC = pg_catalog.ordered_set_transition_multi, STYPE = internal, FINALFUNC = pg_catalog.rank_final);\n");
+    }
+
+    @Test
+    void theOptionsOfViewsSequencesIdentityColumnsAndTypedTablesAreThereUnlessTheOptionsLeaveThemOut()
+    {
+        View view = new View(name("app", "v"), false, List.of(column("a", INTEGER, null)), "SELECT 1 AS a", List.of(), null, false, List.of(), null, null,
+            List.of(new CatalogOption("security_barrier", "true")), View.CheckOption.LOCAL);
+        Sequence sequence = new Sequence(name("app", "s"), INTEGER, 1, 1, 1, 10, false, List.of(), null, false, List.of(), 5, null);
+        Column identity = new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.ALWAYS, Column.Generation.NONE, true, null, null, null,
+            new Column.IdentitySequence(name("app", "t_id_seq"), 100, 2, 1, 1000, 7, true), true, null);
+        Table table = table("t", List.of(identity), List.of());
+        Table typed = new Table(name("app", "typed"), Table.Type.ORDINARY, false, false, null, null, null, List.of(column("a", INTEGER, null)), List.of(), List.of(), List.of(), null,
+            false, List.of(), null, null, List.of(), name("app", "pair"));
+        SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(view, sequence, table, typed));
+
+        assertThat(SchemaRenderer.render(model, RenderOptions.defaults())).contains(
+            "CREATE VIEW app.v WITH (security_barrier='true') AS\nSELECT 1 AS a\n  WITH LOCAL CHECK OPTION;",
+            "CREATE SEQUENCE app.s AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 10 CACHE 5;",
+            "id integer GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME app.t_id_seq START WITH 100 INCREMENT BY 2 MINVALUE 1 MAXVALUE 1000 CACHE 7 CYCLE) NOT NULL",
+            "CREATE TABLE app.typed OF app.pair;");
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).build())).contains("CREATE VIEW app.v WITH (security_barrier='true') AS\n")
+            .doesNotContain("CHECK OPTION");
+        assertThat(SchemaRenderer.render(model, RenderOptions.builder().viewOptions(false).sequenceOptions(false).typedTables(false).build())).contains(
+            "CREATE VIEW app.v AS\nSELECT 1 AS a;", "MAXVALUE 10;", "id integer GENERATED ALWAYS AS IDENTITY NOT NULL", "CREATE TABLE app.typed (\n  a integer\n);");
     }
 
     private static Table table(String name, List<Column> columns, List<Reference> dependsOn)

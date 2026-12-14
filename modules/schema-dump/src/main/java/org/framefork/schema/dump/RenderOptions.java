@@ -9,7 +9,8 @@ import java.util.function.Predicate;
  * equality.
  *
  * <p>The defaults give a file of the code as the database prints it, in an order that loads into an empty database: views and routines in full, no
- * annotations, the dependency objects, the {@code AUTO_INCREMENT} counters left out and everything else kept.
+ * annotations, the dependency objects, the {@code AUTO_INCREMENT} counters, the options of foreign servers and the versions of extensions left out, and
+ * everything else kept.
  */
 public final class RenderOptions
 {
@@ -28,6 +29,13 @@ public final class RenderOptions
     private final boolean stripTableOptions;
     private final DefinerMode definer;
     private final String mysqlProcedurePlaceholderMessage;
+    private final boolean fullAggregates;
+    private final boolean viewOptions;
+    private final boolean sequenceOptions;
+    private final boolean typedTables;
+    private final boolean notNullConstraints;
+    private final boolean foreignServerOptions;
+    private final boolean extensionVersions;
 
     private RenderOptions(Builder builder)
     {
@@ -42,6 +50,13 @@ public final class RenderOptions
         this.stripTableOptions = builder.stripTableOptions;
         this.definer = builder.definer;
         this.mysqlProcedurePlaceholderMessage = builder.mysqlProcedurePlaceholderMessage;
+        this.fullAggregates = builder.fullAggregates;
+        this.viewOptions = builder.viewOptions;
+        this.sequenceOptions = builder.sequenceOptions;
+        this.typedTables = builder.typedTables;
+        this.notNullConstraints = builder.notNullConstraints;
+        this.foreignServerOptions = builder.foreignServerOptions;
+        this.extensionVersions = builder.extensionVersions;
     }
 
     /**
@@ -141,12 +156,76 @@ public final class RenderOptions
         return mysqlProcedurePlaceholderMessage;
     }
 
+    /**
+     * Whether a PostgreSQL aggregate states every option of {@code CREATE AGGREGATE}, such as {@code FINALFUNC_EXTRA}, {@code HYPOTHETICAL} or a
+     * moving-aggregate mode, which it needs to load as it was. Off, it states only the state function and type, the final function and the initial state.
+     * On by default.
+     */
+    public boolean fullAggregates()
+    {
+        return fullAggregates;
+    }
+
+    /**
+     * Whether a PostgreSQL view states its options, such as {@code security_barrier} or a materialized view's storage parameters, and, with the
+     * view mode {@link CodeMode#FULL}, its {@code WITH CHECK OPTION}. On by default. It does not change a MySQL file.
+     */
+    public boolean viewOptions()
+    {
+        return viewOptions;
+    }
+
+    /**
+     * Whether a PostgreSQL sequence states its {@code CACHE} when it is not 1, and an identity column states the name and options of its sequence.
+     * On by default.
+     */
+    public boolean sequenceOptions()
+    {
+        return sequenceOptions;
+    }
+
+    /**
+     * Whether a PostgreSQL typed table states the composite type it was created {@code OF}, instead of only its columns. On by default.
+     */
+    public boolean typedTables()
+    {
+        return typedTables;
+    }
+
+    /**
+     * Whether a PostgreSQL 18 column states its {@code NOT NULL} constraint's name, when it is not the one the database would choose, and its
+     * {@code NO INHERIT}. On by default.
+     */
+    public boolean notNullConstraints()
+    {
+        return notNullConstraints;
+    }
+
+    /**
+     * Whether a PostgreSQL foreign server states its options, such as the host and the database it connects to, which differ from one
+     * environment to the next. Off by default: the server is created without them.
+     */
+    public boolean foreignServerOptions()
+    {
+        return foreignServerOptions;
+    }
+
+    /**
+     * Whether a PostgreSQL extension states its installed version. Off by default: the target creates the version its server offers.
+     */
+    public boolean extensionVersions()
+    {
+        return extensionVersions;
+    }
+
     @Override
     public String toString()
     {
         return "RenderOptions[order=" + order + ", views=" + views + ", routines=" + routines + ", annotations=" + annotations + ", columnAnnotations=" + columnAnnotationsDescription
             + ", dependencies=" + dependencies + ", stripAutoIncrement=" + stripAutoIncrement + ", stripTableOptions=" + stripTableOptions + ", definer=" + definer
-            + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + "]";
+            + ", mysqlProcedurePlaceholderMessage=" + mysqlProcedurePlaceholderMessage + ", fullAggregates=" + fullAggregates + ", viewOptions=" + viewOptions
+            + ", sequenceOptions=" + sequenceOptions + ", typedTables=" + typedTables + ", notNullConstraints=" + notNullConstraints + ", foreignServerOptions="
+            + foreignServerOptions + ", extensionVersions=" + extensionVersions + "]";
     }
 
     /** Builds {@link RenderOptions}. */
@@ -164,6 +243,13 @@ public final class RenderOptions
         private boolean stripTableOptions;
         private DefinerMode definer = DefinerMode.KEEP;
         private String mysqlProcedurePlaceholderMessage = DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE;
+        private boolean fullAggregates = true;
+        private boolean viewOptions = true;
+        private boolean sequenceOptions = true;
+        private boolean typedTables = true;
+        private boolean notNullConstraints = true;
+        private boolean foreignServerOptions;
+        private boolean extensionVersions;
 
         private Builder()
         {
@@ -236,6 +322,48 @@ public final class RenderOptions
         public Builder mysqlProcedurePlaceholderMessage(String message)
         {
             this.mysqlProcedurePlaceholderMessage = Objects.requireNonNull(message, "message");
+            return this;
+        }
+
+        public Builder fullAggregates(boolean fullAggregates)
+        {
+            this.fullAggregates = fullAggregates;
+            return this;
+        }
+
+        public Builder viewOptions(boolean viewOptions)
+        {
+            this.viewOptions = viewOptions;
+            return this;
+        }
+
+        public Builder sequenceOptions(boolean sequenceOptions)
+        {
+            this.sequenceOptions = sequenceOptions;
+            return this;
+        }
+
+        public Builder typedTables(boolean typedTables)
+        {
+            this.typedTables = typedTables;
+            return this;
+        }
+
+        public Builder notNullConstraints(boolean notNullConstraints)
+        {
+            this.notNullConstraints = notNullConstraints;
+            return this;
+        }
+
+        public Builder foreignServerOptions(boolean foreignServerOptions)
+        {
+            this.foreignServerOptions = foreignServerOptions;
+            return this;
+        }
+
+        public Builder extensionVersions(boolean extensionVersions)
+        {
+            this.extensionVersions = extensionVersions;
             return this;
         }
 

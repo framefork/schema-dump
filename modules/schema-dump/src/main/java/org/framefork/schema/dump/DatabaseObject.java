@@ -7,7 +7,8 @@ import org.jspecify.annotations.Nullable;
  * One object of a {@link SchemaModel}, as the catalog describes it. It holds facts, never rendered text: {@link SchemaRenderer} decides what a file says
  * of it.
  */
-public sealed interface DatabaseObject permits Schema, EnumType, CompositeType, RangeType, Domain, Sequence, Table, View, Routine
+public sealed interface DatabaseObject permits Schema, EnumType, CompositeType, RangeType, Domain, Sequence, Table, View, Routine, Extension, ForeignDataWrapper,
+    ForeignServer, Trigger, Rule
 {
 
     /** The object's schema and name. */

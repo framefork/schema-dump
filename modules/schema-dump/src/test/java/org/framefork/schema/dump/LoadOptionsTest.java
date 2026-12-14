@@ -21,7 +21,7 @@ class LoadOptionsTest
         assertThat(options.unreadableDefinitions()).isEqualTo(UnreadableDefinitionMode.FAIL);
         assertThat(options.dependencies()).isEqualTo(DependencyLoadMode.LOAD);
         assertThat(options).hasToString("LoadOptions[schemas=[], includes=[], excludes=[], extensionObjects=false, kinds=[SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION,"
-            + " PROCEDURE, VIEW, MATERIALIZED_VIEW], unreadableDefinitions=FAIL, dependencies=LOAD]");
+            + " PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, TRIGGER, RULE], unreadableDefinitions=FAIL, dependencies=LOAD]");
     }
 
     @Test

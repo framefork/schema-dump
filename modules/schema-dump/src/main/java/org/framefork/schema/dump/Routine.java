@@ -98,14 +98,74 @@ public record Routine(ObjectName name, Type type, List<Parameter> parameters, @N
     }
 
     /**
-     * What makes up an aggregate.
+     * What makes up an aggregate: every option of PostgreSQL's {@code CREATE AGGREGATE}.
      *
      * @param stateFunction the function that adds a row to the state
      * @param stateType the type of the state
      * @param finalFunction the function that turns the state into the result, or null
      * @param initialValue the initial state as the database stores its text, or null
+     * @param kind whether it is an ordinary, ordered-set or hypothetical-set aggregate
+     * @param directArguments how many of the arguments of an ordered-set aggregate are direct ones, which come before its {@code ORDER BY}; 0 otherwise
+     * @param stateSpace the average size of the state in bytes that the planner assumes, or 0 for its own estimate
+     * @param finalExtra whether the final function takes extra arguments for the aggregated ones ({@code FINALFUNC_EXTRA})
+     * @param finalModify whether the final function changes the state
+     * @param combineFunction the function that combines two states, or null
+     * @param serialFunction the function that serializes the state, or null
+     * @param deserialFunction the function that deserializes the state, or null
+     * @param moving the moving-aggregate mode, or null when it has none
+     * @param sortOperator the operator whose order makes the aggregate a minimum or maximum, or null
+     * @param parallel whether the aggregate is safe to run in parallel
      */
-    public record Aggregate(ObjectName stateFunction, DataType stateType, @Nullable ObjectName finalFunction, @Nullable String initialValue)
+    public record Aggregate(ObjectName stateFunction, DataType stateType, @Nullable ObjectName finalFunction, @Nullable String initialValue, Kind kind, int directArguments,
+        int stateSpace, boolean finalExtra, Modify finalModify, @Nullable ObjectName combineFunction, @Nullable ObjectName serialFunction, @Nullable ObjectName deserialFunction,
+        @Nullable Moving moving, @Nullable ObjectName sortOperator, Parallel parallel)
     {
+
+        /** An ordinary aggregate with no other options. */
+        public Aggregate(ObjectName stateFunction, DataType stateType, @Nullable ObjectName finalFunction, @Nullable String initialValue)
+        {
+            this(stateFunction, stateType, finalFunction, initialValue, Kind.NORMAL, 0, 0, false, Modify.READ_ONLY, null, null, null, null, null, Parallel.UNSAFE);
+        }
+
+        /** What kind of aggregate an aggregate is. */
+        public enum Kind
+        {
+            NORMAL,
+            ORDERED_SET,
+            HYPOTHETICAL,
+        }
+
+        /** Whether the final function of an aggregate changes the state. */
+        public enum Modify
+        {
+            READ_ONLY,
+            SHAREABLE,
+            READ_WRITE,
+        }
+
+        /** Whether a routine is safe to run in parallel. */
+        public enum Parallel
+        {
+            UNSAFE,
+            RESTRICTED,
+            SAFE,
+        }
+
+        /**
+         * The moving-aggregate mode of an aggregate, for window frames that move.
+         *
+         * @param stateFunction the function that adds a row to the state
+         * @param inverseFunction the function that removes a row from the state
+         * @param stateType the type of the state
+         * @param stateSpace the average size of the state in bytes, or 0
+         * @param finalFunction the function that turns the state into the result, or null
+         * @param finalExtra whether the final function takes extra arguments
+         * @param finalModify whether the final function changes the state
+         * @param initialValue the initial state as the database stores its text, or null
+         */
+        public record Moving(ObjectName stateFunction, ObjectName inverseFunction, DataType stateType, int stateSpace, @Nullable ObjectName finalFunction, boolean finalExtra,
+            Modify finalModify, @Nullable String initialValue)
+        {
+        }
     }
 }

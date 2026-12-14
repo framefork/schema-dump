@@ -2,6 +2,14 @@ CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
+CREATE EXTENSION IF NOT EXISTS cube WITH SCHEMA app;
+
+CREATE EXTENSION IF NOT EXISTS hstore WITH SCHEMA app;
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA app;
+
+CREATE EXTENSION IF NOT EXISTS tiny WITH SCHEMA app;
+
 CREATE TYPE app_reporting.tiny_state AS ENUM ('x');
 
 CREATE DOMAIN app.tiny_amount AS numeric(7,2) NOT NULL
@@ -27,8 +35,8 @@ CREATE DOMAIN app.tiny_list AS integer[];
 CREATE DOMAIN app.tiny_over AS app.tiny_amount;
 
 CREATE TABLE app.child (
-  id integer NOT NULL DEFAULT nextval('app.tiny_table_id_seq'::regclass),
-  code text NOT NULL,
+  id integer CONSTRAINT tiny_table_id_not_null NOT NULL DEFAULT nextval('app.tiny_table_id_seq'::regclass),
+  code text CONSTRAINT tiny_table_code_not_null NOT NULL,
   state app.tiny_state DEFAULT 'a'::app.tiny_state,
   amount app.tiny_amount,
   more integer

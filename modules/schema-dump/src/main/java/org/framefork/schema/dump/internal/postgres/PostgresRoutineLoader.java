@@ -45,7 +45,19 @@ final class PostgresRoutineLoader
             sn.nspname AS state_function_schema, s.proname AS state_function_name,
             quote_ident(sn.nspname) AS state_function_quoted_schema, quote_ident(s.proname) AS state_function_quoted_name, a.aggtranstype,
             fn.nspname AS final_function_schema, f.proname AS final_function_name,
-            quote_ident(fn.nspname) AS final_function_quoted_schema, quote_ident(f.proname) AS final_function_quoted_name, a.agginitval
+            quote_ident(fn.nspname) AS final_function_quoted_schema, quote_ident(f.proname) AS final_function_quoted_name, a.agginitval,
+            a.aggkind, a.aggnumdirectargs, a.aggtransspace, a.aggfinalextra, a.aggfinalmodify, a.aggmtranstype, a.aggmtransspace, a.aggmfinalextra, a.aggmfinalmodify,
+            a.aggminitval, p.proparallel,
+            cfn.nspname AS combine_function_schema, cf.proname AS combine_function_name, quote_ident(cfn.nspname) AS combine_function_quoted_schema, quote_ident(cf.proname) AS combine_function_quoted_name,
+            sfn.nspname AS serial_function_schema, sf.proname AS serial_function_name, quote_ident(sfn.nspname) AS serial_function_quoted_schema, quote_ident(sf.proname) AS serial_function_quoted_name,
+            dfn.nspname AS deserial_function_schema, df.proname AS deserial_function_name, quote_ident(dfn.nspname) AS deserial_function_quoted_schema, quote_ident(df.proname) AS deserial_function_quoted_name,
+            mfn.nspname AS moving_state_function_schema, mf.proname AS moving_state_function_name,
+                quote_ident(mfn.nspname) AS moving_state_function_quoted_schema, quote_ident(mf.proname) AS moving_state_function_quoted_name,
+            mvn.nspname AS moving_inverse_function_schema, mi.proname AS moving_inverse_function_name,
+                quote_ident(mvn.nspname) AS moving_inverse_function_quoted_schema, quote_ident(mi.proname) AS moving_inverse_function_quoted_name,
+            mffn.nspname AS moving_final_function_schema, mff.proname AS moving_final_function_name,
+                quote_ident(mffn.nspname) AS moving_final_function_quoted_schema, quote_ident(mff.proname) AS moving_final_function_quoted_name,
+            son.nspname AS sort_operator_schema, so.oprname AS sort_operator_name, quote_ident(son.nspname) AS sort_operator_quoted_schema, so.oprname AS sort_operator_quoted_name
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         JOIN pg_type t ON t.oid = p.prorettype
@@ -55,6 +67,20 @@ final class PostgresRoutineLoader
         LEFT JOIN pg_namespace sn ON sn.oid = s.pronamespace
         LEFT JOIN pg_proc f ON f.oid = a.aggfinalfn
         LEFT JOIN pg_namespace fn ON fn.oid = f.pronamespace
+        LEFT JOIN pg_proc cf ON cf.oid = a.aggcombinefn
+        LEFT JOIN pg_namespace cfn ON cfn.oid = cf.pronamespace
+        LEFT JOIN pg_proc sf ON sf.oid = a.aggserialfn
+        LEFT JOIN pg_namespace sfn ON sfn.oid = sf.pronamespace
+        LEFT JOIN pg_proc df ON df.oid = a.aggdeserialfn
+        LEFT JOIN pg_namespace dfn ON dfn.oid = df.pronamespace
+        LEFT JOIN pg_proc mf ON mf.oid = a.aggmtransfn
+        LEFT JOIN pg_namespace mfn ON mfn.oid = mf.pronamespace
+        LEFT JOIN pg_proc mi ON mi.oid = a.aggminvtransfn
+        LEFT JOIN pg_namespace mvn ON mvn.oid = mi.pronamespace
+        LEFT JOIN pg_proc mff ON mff.oid = a.aggmfinalfn
+        LEFT JOIN pg_namespace mffn ON mffn.oid = mff.pronamespace
+        LEFT JOIN pg_operator so ON so.oid = a.aggsortop
+        LEFT JOIN pg_namespace son ON son.oid = so.oprnamespace
         WHERE n.nspname = ANY (?)
         """;
 
@@ -101,7 +127,11 @@ final class PostgresRoutineLoader
         }
     }
 
-    record AggregateRow(ObjectName stateFunction, long stateType, @Nullable ObjectName finalFunction, @Nullable String initialValue)
+    record AggregateRow(ObjectName stateFunction, long stateType, @Nullable ObjectName finalFunction, @Nullable String initialValue, Routine.Aggregate.Kind kind,
+        int directArguments, int stateSpace, boolean finalExtra, Routine.Aggregate.Modify finalModify, @Nullable ObjectName combineFunction,
+        @Nullable ObjectName serialFunction, @Nullable ObjectName deserialFunction, @Nullable ObjectName movingStateFunction, @Nullable ObjectName movingInverseFunction,
+        long movingStateType, int movingStateSpace, @Nullable ObjectName movingFinalFunction, boolean movingFinalExtra, Routine.Aggregate.Modify movingFinalModify,
+        @Nullable String movingInitialValue, @Nullable ObjectName sortOperator, Routine.Aggregate.Parallel parallel)
     {
     }
 
@@ -134,8 +164,13 @@ final class PostgresRoutineLoader
     private static RoutineRow routineRow(ResultSet row) throws SQLException
     {
         ObjectName stateFunction = PostgresRows.nullableObjectName(row, "state_function");
-        AggregateRow aggregate = stateFunction == null ? null
-            : new AggregateRow(stateFunction, row.getLong("aggtranstype"), PostgresRows.nullableObjectName(row, "final_function"), row.getString("agginitval"));
+        AggregateRow aggregate = stateFunction == null ? null : new AggregateRow(stateFunction, row.getLong("aggtranstype"), PostgresRows.nullableObjectName(row, "final_function"),
+            row.getString("agginitval"), aggregateKind(row.getString("aggkind")), row.getInt("aggnumdirectargs"), row.getInt("aggtransspace"), row.getBoolean("aggfinalextra"),
+            modify(row.getString("aggfinalmodify")), PostgresRows.nullableObjectName(row, "combine_function"), PostgresRows.nullableObjectName(row, "serial_function"),
+            PostgresRows.nullableObjectName(row, "deserial_function"), PostgresRows.nullableObjectName(row, "moving_state_function"),
+            PostgresRows.nullableObjectName(row, "moving_inverse_function"), row.getLong("aggmtranstype"), row.getInt("aggmtransspace"),
+            PostgresRows.nullableObjectName(row, "moving_final_function"), row.getBoolean("aggmfinalextra"), modify(row.getString("aggmfinalmodify")), row.getString("aggminitval"),
+            PostgresRows.nullableObjectName(row, "sort_operator"), parallel(row.getString("proparallel")));
         return new RoutineRow(row.getLong("oid"), PostgresRows.objectName(row, "object"), row.getString("comment"), row.getString("prokind"), row.getBoolean("proretset"),
             row.getLong("prorettype"), row.getInt("position"), row.getInt("argument_order"), row.getBoolean("of_range_type"), row.getBoolean("is_trigger"), row.getLong("row_relation"),
             aggregate, null);
@@ -157,6 +192,9 @@ final class PostgresRoutineLoader
             typeOids.add(routine.returnType());
             if (routine.aggregate() != null) {
                 typeOids.add(routine.aggregate().stateType());
+                if (routine.aggregate().movingStateType() != 0) {
+                    typeOids.add(routine.aggregate().movingStateType());
+                }
             }
         }
         Map<Long, DataType> types = PostgresTypeLoader.dataTypes(catalog, typeOids);
@@ -173,11 +211,52 @@ final class PostgresRoutineLoader
             Reference rowType = routine.rowRelation() == 0 ? null : Objects.requireNonNull(rowTypes.get(routine.rowRelation()), "the relation whose rows a function returns");
             result.add(new Routine(routine.name(), routineType(routine.kind()), ofRoutine, type(types, routine.returnType()), routine.returnsSet(),
                 rowType == null ? null : rowType.name(), routine.overload(), routine.argumentOrder(),
-                aggregate == null ? null : new Routine.Aggregate(aggregate.stateFunction(), type(types, aggregate.stateType()), aggregate.finalFunction(), aggregate.initialValue()),
+                aggregate == null ? null : aggregate(aggregate, types),
                 definition == null ? null : definition.text(), definition == null ? null : definition.arguments(), definition == null ? null : definition.result(),
                 definition == null ? null : definition.sqlBody(), routine.comment(), false, rowType == null ? List.of() : List.of(rowType), null, null));
         }
         return result;
+    }
+
+    private static Routine.Aggregate aggregate(AggregateRow aggregate, Map<Long, DataType> types)
+    {
+        ObjectName movingState = aggregate.movingStateFunction();
+        Routine.Aggregate.Moving moving = movingState == null ? null : new Routine.Aggregate.Moving(movingState,
+            Objects.requireNonNull(aggregate.movingInverseFunction(), "the inverse function of a moving aggregate"), type(types, aggregate.movingStateType()),
+            aggregate.movingStateSpace(), aggregate.movingFinalFunction(), aggregate.movingFinalExtra(), aggregate.movingFinalModify(), aggregate.movingInitialValue());
+        return new Routine.Aggregate(aggregate.stateFunction(), type(types, aggregate.stateType()), aggregate.finalFunction(), aggregate.initialValue(), aggregate.kind(),
+            aggregate.directArguments(), aggregate.stateSpace(), aggregate.finalExtra(), aggregate.finalModify(), aggregate.combineFunction(), aggregate.serialFunction(),
+            aggregate.deserialFunction(), moving, aggregate.sortOperator(), aggregate.parallel());
+    }
+
+    /** @param kind the letter of {@code pg_aggregate.aggkind} */
+    private static Routine.Aggregate.Kind aggregateKind(String kind)
+    {
+        return switch (kind) {
+            case "o" -> Routine.Aggregate.Kind.ORDERED_SET;
+            case "h" -> Routine.Aggregate.Kind.HYPOTHETICAL;
+            default -> Routine.Aggregate.Kind.NORMAL;
+        };
+    }
+
+    /** @param modify the letter of {@code pg_aggregate.aggfinalmodify} */
+    private static Routine.Aggregate.Modify modify(String modify)
+    {
+        return switch (modify) {
+            case "s" -> Routine.Aggregate.Modify.SHAREABLE;
+            case "w" -> Routine.Aggregate.Modify.READ_WRITE;
+            default -> Routine.Aggregate.Modify.READ_ONLY;
+        };
+    }
+
+    /** @param parallel the letter of {@code pg_proc.proparallel} */
+    private static Routine.Aggregate.Parallel parallel(String parallel)
+    {
+        return switch (parallel) {
+            case "s" -> Routine.Aggregate.Parallel.SAFE;
+            case "r" -> Routine.Aggregate.Parallel.RESTRICTED;
+            default -> Routine.Aggregate.Parallel.UNSAFE;
+        };
     }
 
     private record Definition(String text, String arguments, @Nullable String result, @Nullable String sqlBody)

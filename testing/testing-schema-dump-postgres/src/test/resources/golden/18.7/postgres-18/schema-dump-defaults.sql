@@ -15,10 +15,10 @@ CREATE TABLE app.not_enforced (
 );
 
 CREATE TABLE app.not_null_constraints (
-  a integer NOT NULL,
-  b integer NOT NULL,
-  c integer NOT NULL,
-  d integer NOT NULL
+  a integer CONSTRAINT a_not_null NOT NULL,
+  b integer CONSTRAINT b_not_null NOT NULL NO INHERIT,
+  c integer CONSTRAINT c_not_null NOT NULL,
+  d integer CONSTRAINT d_not_null NOT NULL
 );
 
 CREATE TABLE app.period_key (

@@ -6,7 +6,8 @@ import org.framefork.schema.dump.ObjectKind;
 
 /**
  * What a {@link RenderedObject} is, which decides its place in the file. The kinds of model objects come first, in the order of {@link ObjectKind}, which is
- * {@link org.framefork.schema.dump.RenderOrder#CANONICAL}. The kinds after them are statements that belong to another object of the file, their owner,
+ * {@link org.framefork.schema.dump.RenderOrder#CANONICAL}. Of them, a trigger and a rule belong to another object of the file, their table, which
+ * {@link RenderedObject#parent()} names. The kinds after them are statements of no model object that belong to another object of the file, their owner,
  * and that a renderer writes apart from the owner's statement, so they can come after objects that the owner's statement must not wait for.
  */
 public enum StatementKind
@@ -21,6 +22,15 @@ public enum StatementKind
     PROCEDURE,
     VIEW,
     MATERIALIZED_VIEW,
+    EXTENSION,
+    FOREIGN_DATA_WRAPPER,
+    FOREIGN_SERVER,
+
+    /** A trigger, which belongs to its table or view. Its state, when it is not the default, follows in the same statement. */
+    TRIGGER,
+
+    /** A rule, which belongs to its table or view. */
+    RULE,
 
     /** A constraint added to its table after the table, such as one that is {@code NOT VALID}, or a unique constraint that duplicates another one. */
     CONSTRAINT,
@@ -31,25 +41,17 @@ public enum StatementKind
     /** The {@code OWNED BY} of a sequence, after both the sequence and the table whose column owns it. */
     SEQUENCE_OWNER,
 
-    /** A trigger on its table. */
-    TRIGGER,
-
-    /** The state of a trigger that is not the default, such as disabled, after the trigger. */
-    TRIGGER_STATE,
-
-    /** A rule on its table or view. */
-    RULE,
-
     /** The privileges on an object. */
     GRANT;
 
     /**
-     * The order that {@link org.framefork.schema.dump.RenderOrder#LOAD} prefers where the edges leave a choice: schemas, sequences before types, as
-     * PostgreSQL refuses a sequence whose name a type of its schema already has, while the type loads after the sequence; then types, domains, tables, the
-     * statements that go after the tables, routines and views, and at the end triggers, rules and grants.
+     * The order that {@link org.framefork.schema.dump.RenderOrder#LOAD} prefers where the edges leave a choice: schemas, then the extensions, wrappers and
+     * servers that objects of any kind use, sequences before types, as PostgreSQL refuses a sequence whose name a type of its schema already has, while the
+     * type loads after the sequence; then types, domains, tables, the statements that go after the tables, routines and views, and at the end triggers,
+     * rules and grants.
      */
-    static final List<StatementKind> LOAD = List.of(SCHEMA, SEQUENCE, TYPE, DOMAIN, TABLE, CONSTRAINT, FOREIGN_KEY, SEQUENCE_OWNER, FUNCTION, PROCEDURE, VIEW,
-        MATERIALIZED_VIEW, TRIGGER, TRIGGER_STATE, RULE, GRANT);
+    static final List<StatementKind> LOAD = List.of(SCHEMA, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, SEQUENCE, TYPE, DOMAIN, TABLE, CONSTRAINT, FOREIGN_KEY,
+        SEQUENCE_OWNER, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, TRIGGER, RULE, GRANT);
 
     /** The kind of the statement of a model object. */
     public static StatementKind of(ObjectKind kind)
@@ -64,6 +66,11 @@ public enum StatementKind
             case PROCEDURE -> PROCEDURE;
             case VIEW -> VIEW;
             case MATERIALIZED_VIEW -> MATERIALIZED_VIEW;
+            case EXTENSION -> EXTENSION;
+            case FOREIGN_DATA_WRAPPER -> FOREIGN_DATA_WRAPPER;
+            case FOREIGN_SERVER -> FOREIGN_SERVER;
+            case TRIGGER -> TRIGGER;
+            case RULE -> RULE;
         };
     }
 
@@ -71,8 +78,8 @@ public enum StatementKind
     public boolean ownedByAnother()
     {
         return switch (this) {
-            case SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW -> false;
-            case CONSTRAINT, FOREIGN_KEY, SEQUENCE_OWNER, TRIGGER, TRIGGER_STATE, RULE, GRANT -> true;
+            case SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION, PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER -> false;
+            case TRIGGER, RULE, CONSTRAINT, FOREIGN_KEY, SEQUENCE_OWNER, GRANT -> true;
         };
     }
 

@@ -11,6 +11,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -100,14 +101,18 @@ abstract class MySqlGoldenSuite
         }
     }
 
+    /** The kinds that jooq-schema-snapshot loads. */
+    static final Set<ObjectKind> JOOQ_KINDS = EnumSet.of(ObjectKind.SCHEMA, ObjectKind.TYPE, ObjectKind.DOMAIN, ObjectKind.SEQUENCE, ObjectKind.TABLE, ObjectKind.FUNCTION,
+        ObjectKind.PROCEDURE, ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW);
+
     /**
      * The views and routines in the modes, with column annotations above every view, and otherwise the options that jooq-schema-snapshot renders its
      * snapshots with: annotations, no {@code AUTO_INCREMENT} counters and no definers, and its own message in the placeholder of a procedure.
      */
     static RenderOptions.Builder render(CodeMode views, CodeMode routines)
     {
-        return RenderOptions.builder().order(RenderOrder.CANONICAL).views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true)
-            .definer(DefinerMode.STRIP)
+        return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
+            .foreignServerOptions(false).extensionVersions(false).views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
             .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }
 
@@ -120,7 +125,7 @@ abstract class MySqlGoldenSuite
     /** The schemas, with the load options of jooq-schema-snapshot: an object whose definition the user may not read is loaded with its signature. */
     static LoadOptions.Builder schemas(List<String> schemas)
     {
-        return LoadOptions.builder().schemas(schemas).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES);
+        return LoadOptions.builder().schemas(schemas).kinds(JOOQ_KINDS).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES);
     }
 
     static LoadOptions.Builder schemas(String... schemas)
@@ -155,7 +160,7 @@ abstract class MySqlGoldenSuite
             Case.of("app", "routines-none_views-full", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "routines-none_views-full_schema-app", schemas("app"), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "views-full_strip-table-options", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES).stripTableOptions(true)),
-            Case.of("app", "connection-database", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES), signatures()),
+            Case.of("app", "connection-database", LoadOptions.builder().kinds(JOOQ_KINDS).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES), signatures()),
             Case.of("app", "schema-app-reporting", schemas("app_reporting"), signatures()),
             Case.of("app", "routines-none_excludes-flyway-and-app-reporting", schemas(SCHEMAS).excludes("app\\.flyway_schema_history", "app_reporting\\..*"),
                 render(CodeMode.SIGNATURES, CodeMode.NONE)),

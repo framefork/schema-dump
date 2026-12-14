@@ -18,10 +18,30 @@ import org.jspecify.annotations.Nullable;
  * @param comment its comment, or null
  * @param dependency see {@link DatabaseObject#dependency()}
  * @param dependsOn see {@link DatabaseObject#dependsOn()}
+ * @param cache how many values a session takes at once
+ * @param ownedBy the column that owns it, so that dropping the column drops it, or null when it is free; read from the catalog, unlike
+ *     {@link #serialColumnTables()}
  */
 public record Sequence(ObjectName name, DataType dataType, long start, long increment, long minValue, long maxValue, boolean cycle, List<ObjectName> serialColumnTables,
-    @Nullable String comment, boolean dependency, List<Reference> dependsOn) implements DatabaseObject
+    @Nullable String comment, boolean dependency, List<Reference> dependsOn, long cache, @Nullable OwnedBy ownedBy) implements DatabaseObject
 {
+
+    /** A free sequence that takes one value at a time. */
+    public Sequence(ObjectName name, DataType dataType, long start, long increment, long minValue, long maxValue, boolean cycle, List<ObjectName> serialColumnTables,
+        @Nullable String comment, boolean dependency, List<Reference> dependsOn)
+    {
+        this(name, dataType, start, increment, minValue, maxValue, cycle, serialColumnTables, comment, dependency, dependsOn, 1, null);
+    }
+
+    /**
+     * The column that owns a sequence.
+     *
+     * @param table the column's table
+     * @param column the column
+     */
+    public record OwnedBy(ObjectName table, Identifier column)
+    {
+    }
 
     public Sequence
     {

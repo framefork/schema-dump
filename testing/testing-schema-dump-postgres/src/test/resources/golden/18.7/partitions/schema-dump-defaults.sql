@@ -3,7 +3,7 @@ CREATE SCHEMA IF NOT EXISTS app;
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
 CREATE TABLE app.child (
-  id integer NOT NULL,
+  id integer CONSTRAINT parent_id_not_null NOT NULL,
   name text,
   customer_id integer,
   extra integer,
@@ -11,7 +11,7 @@ CREATE TABLE app.child (
 ) INHERITS (app.parent);
 
 CREATE TABLE app.child_of_two (
-  id integer NOT NULL,
+  id integer CONSTRAINT parent_id_not_null NOT NULL,
   name text,
   customer_id integer,
   z integer,
@@ -36,8 +36,8 @@ CREATE TABLE app.event (
 CREATE INDEX event_size_index ON ONLY app.event USING btree (size);
 
 CREATE TABLE app.event_2024 (
-  id integer NOT NULL,
-  day date NOT NULL,
+  id integer CONSTRAINT event_id_not_null NOT NULL,
+  day date CONSTRAINT event_day_not_null NOT NULL,
   customer_id integer,
   size integer,
   CONSTRAINT event_2024_pkey PRIMARY KEY (id, day),
@@ -50,8 +50,8 @@ ALTER TABLE ONLY app.event ATTACH PARTITION app.event_2024 FOR VALUES FROM ('202
 COMMENT ON TABLE app.event_2024 IS 'one partition';
 
 CREATE TABLE app.event_2025 (
-  id integer NOT NULL,
-  day date NOT NULL,
+  id integer CONSTRAINT event_id_not_null NOT NULL,
+  day date CONSTRAINT event_day_not_null NOT NULL,
   customer_id integer,
   size integer,
   CONSTRAINT event_2025_pkey PRIMARY KEY (id, day),
@@ -63,8 +63,8 @@ CREATE INDEX event_2025_size_idx ON ONLY app.event_2025 USING btree (size);
 ALTER TABLE ONLY app.event ATTACH PARTITION app.event_2025 FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
 
 CREATE TABLE app.event_2025_1 (
-  id integer NOT NULL,
-  day date NOT NULL,
+  id integer CONSTRAINT event_id_not_null NOT NULL,
+  day date CONSTRAINT event_day_not_null NOT NULL,
   customer_id integer,
   size integer,
   CONSTRAINT event_2025_1_pkey PRIMARY KEY (id, day),
@@ -131,15 +131,15 @@ CREATE TABLE app.parent (
 );
 
 CREATE TABLE app_reporting.child (
-  id integer NOT NULL,
+  id integer CONSTRAINT parent_id_not_null NOT NULL,
   name text,
   customer_id integer,
   CONSTRAINT parent_name CHECK ((name <> ''::text))
 ) INHERITS (app.parent);
 
 CREATE TABLE app_reporting.event_rest (
-  id integer NOT NULL,
-  day date NOT NULL,
+  id integer CONSTRAINT event_id_not_null NOT NULL,
+  day date CONSTRAINT event_day_not_null NOT NULL,
   customer_id integer,
   size integer,
   CONSTRAINT event_rest_pkey PRIMARY KEY (id, day),

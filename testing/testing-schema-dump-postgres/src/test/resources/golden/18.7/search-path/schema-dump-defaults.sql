@@ -37,7 +37,7 @@ CREATE TABLE public."Order" (
 );
 
 CREATE TABLE public.child (
-  id integer NOT NULL DEFAULT nextval('customer_id_seq'::regclass),
+  id integer CONSTRAINT customer_id_not_null NOT NULL DEFAULT nextval('customer_id_seq'::regclass),
   state public.state DEFAULT 'new'::state,
   states public.state[],
   coded public.coded,
@@ -80,7 +80,7 @@ CREATE TABLE public.event_note (
 );
 
 CREATE TABLE public.event_rest (
-  day date NOT NULL,
+  day date CONSTRAINT event_day_not_null NOT NULL,
   customer_id integer,
   CONSTRAINT event_rest_pkey PRIMARY KEY (day),
   CONSTRAINT event_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES public.customer(id)

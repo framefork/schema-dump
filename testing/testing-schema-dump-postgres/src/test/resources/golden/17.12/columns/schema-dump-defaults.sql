@@ -2,6 +2,10 @@ CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
+CREATE FOREIGN DATA WRAPPER dummy;
+
+CREATE SERVER "Dummy Server" FOREIGN DATA WRAPPER dummy;
+
 CREATE TABLE app.arrays (
   a integer[],
   b integer[][][],
@@ -488,3 +492,8 @@ CREATE MATERIALIZED VIEW app_reporting.stored_times AS
     q,
     r
    FROM app.times;
+
+CREATE TRIGGER touch BEFORE INSERT ON app.collated FOR EACH ROW EXECUTE FUNCTION app.touch();
+
+CREATE RULE ignore AS
+    ON INSERT TO app.unlogged DO INSTEAD NOTHING;

@@ -74,6 +74,10 @@ The load options decide which objects the loader reads. They never decide how th
 | `dependencies` | `LOAD` | `LOAD` also reads the objects that the selected ones need, and marks them as dependencies. `IGNORE` leaves them out. |
 | `extensionObjects` | `false` | PostgreSQL only: whether to read the objects that extensions own. |
 
+On PostgreSQL, the kinds `EXTENSION`, `FOREIGN_DATA_WRAPPER`, `FOREIGN_SERVER`, `TRIGGER` and `RULE` select the extensions of the schemas, the triggers and rules of the tables and views
+that the patterns select, and the foreign servers that their foreign tables use with the wrappers of those servers. The patterns match an extension by `schema.extension`. The loader leaves
+out `plpgsql`, the servers and wrappers that an extension creates, and the user mappings.
+
 A dependency is an object that a selected object needs, while the options do not select it. On PostgreSQL these are the tables, views and composite types whose rows a selected function returns, and
 the domains of the loaded columns and domains. A MySQL model has no dependencies between objects. With `FUNCTION` or `PROCEDURE` but without `SCHEMA` in the kinds, the MySQL loader still reads the
 schemas as dependencies, because the routines take their default collation from them.
@@ -92,6 +96,13 @@ schemas as dependencies, because the routines take their default collation from 
 | `stripTableOptions` | off | MySQL: leaves `ENGINE=`, `DEFAULT CHARSET=`, `COLLATE=` and `ROW_FORMAT=` out. A `DEFAULT CHARSET=` that decides the length of text columns stays. |
 | `definer` | `KEEP` | MySQL: `STRIP` leaves the `DEFINER=` out of every `CREATE VIEW`. Routines never name their definer. |
 | `mysqlProcedurePlaceholderMessage` | `body not dumped` | MySQL: the message that a procedure placeholder signals. |
+| `fullAggregates` | on | PostgreSQL: every option of `CREATE AGGREGATE`, such as `FINALFUNC_EXTRA` or `HYPOTHETICAL`. Off, only the state function and type, the final function and the initial state. |
+| `viewOptions` | on | PostgreSQL: the options of views, such as `security_barrier`, and with the view mode `FULL` their `WITH CHECK OPTION`. |
+| `sequenceOptions` | on | PostgreSQL: the `CACHE` of a sequence when it is not 1, and the name and options of an identity column's sequence. |
+| `typedTables` | on | PostgreSQL: a typed table as `CREATE TABLE … OF <type>`, instead of with its columns. |
+| `notNullConstraints` | on | PostgreSQL 18: the name of a `NOT NULL` constraint, when it is not the one the database would choose, and its `NO INHERIT`. |
+| `foreignServerOptions` | off | PostgreSQL: the options of a foreign server, such as its host, which differ between environments. |
+| `extensionVersions` | off | PostgreSQL: the installed version of an extension. Off, the target creates the version its server offers. |
 
 On MySQL, the view mode `SIGNATURES` needs the column annotations above every view, because the placeholder select states no types. The renderer checks each view, so it fails only when the model holds
 at least one view that the `columnAnnotations` option leaves out.
@@ -102,6 +113,13 @@ snapshots have the form that these options give:
 ```java
 RenderOptions.builder()
     .order(RenderOrder.CANONICAL)
+    .fullAggregates(false)
+    .viewOptions(false)
+    .sequenceOptions(false)
+    .typedTables(false)
+    .notNullConstraints(false)
+    .foreignServerOptions(false)
+    .extensionVersions(false)
     .views(CodeMode.SIGNATURES)
     .routines(CodeMode.SIGNATURES)
     .annotations(true)
@@ -111,7 +129,8 @@ RenderOptions.builder()
     .build();
 ```
 
-The matching load option is `unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)`, so a user without the privileges to read the code still gets the signatures.
+The matching load options are `unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)`, so a user without the privileges to read the code still gets the signatures, and the kinds
+`SCHEMA`, `TYPE`, `DOMAIN`, `SEQUENCE`, `TABLE`, `FUNCTION`, `PROCEDURE`, `VIEW` and `MATERIALIZED_VIEW`.
 
 ### Serial sequences
 
@@ -147,11 +166,12 @@ PostgreSQL needs a role that can connect. The catalog shows every definition to 
 The file holds one statement per object, qualified by its schema, with a blank line between objects and a line break at the end. The `order` render option decides the order of the objects:
 
 - `LOAD`, the default, puts every object after its schema and after the objects of the file that it needs along the model's edges (`dependsOn`). Foreign keys and the ownership of a sequence
-  do not delay an object, so tables that reference each other are no cycle. Where the edges leave a choice, the objects come by
-  kind (schemas, sequences, types, domains, tables, functions, procedures, views, materialized views), then by schema, then by name. Sequences come before types, because PostgreSQL refuses a
-  sequence with the name of a type in its schema. When objects need each other in a cycle, the renderer fails and names the cycle.
-- `CANONICAL` goes by kind (schemas, types, domains, sequences, tables, functions, procedures, views, materialized views), then by schema, then by name, whatever the edges say. An object's place
-  depends only on its own kind and name, which keeps diffs between two dumps small.
+  do not delay an object, so tables that reference each other are no cycle. Where the edges leave a choice, the objects come by kind (schemas, extensions, foreign-data wrappers, foreign
+  servers, sequences, types, domains, tables, functions, procedures, views, materialized views, triggers, rules), then by schema, then by table for triggers and rules, then by name. Sequences
+  come before types, because PostgreSQL refuses a sequence with the name of a type in its schema. When objects need each other in a cycle, the renderer fails and names the cycle.
+- `CANONICAL` goes by kind (schemas, types, domains, sequences, tables, functions, procedures, views, materialized views, extensions, foreign-data wrappers, foreign servers, triggers,
+  rules), then by schema, then by table for triggers and rules, then by name, whatever the edges say. An object's place depends only on its own kind and name, which keeps diffs between two
+  dumps small.
 
 Names compare by Unicode code point, so the order depends on no database collation.
 
@@ -190,11 +210,13 @@ The file does not always load into an empty server. These are the known cases:
 
 - The model records few uses as edges: the rows a function returns, and the domains of columns and domains. The `LOAD` order follows only those, and the `CANONICAL` order none. On MySQL, a
   foreign key to a table that comes later in name order fails unless `FOREIGN_KEY_CHECKS` is off. On PostgreSQL, a partition can come before its parent, and a view before a view it reads.
-- The file holds no extensions, foreign servers, triggers, events, grants or owners. It holds no objects outside the loaded schemas, apart from the dependencies.
+- The file holds no events, grants, owners, row-level security policies, user mappings, event triggers, publications or statistics objects. It never holds the objects that an extension
+  creates, unless the `extensionObjects` load option reads them, and then they clash with the extension's own `CREATE EXTENSION`. It holds no objects outside the loaded schemas, apart from
+  the dependencies and the foreign servers and wrappers that the foreign tables use.
 - A MySQL routine loads as it did only in the SQL mode it was created with, and the file does not state that mode. With the routine mode `FULL`, the renderer fails on a MySQL routine that is not
   written in SQL, such as one in JavaScript.
 - A MySQL view's select is the one `information_schema.VIEWS` stores. It names a function of the view's own schema without the schema, so the view loads only when that schema is the current database.
-- The file leaves out `WITH CHECK OPTION` on views, and on PostgreSQL the options of views and of identity columns.
+- On MySQL, the file leaves out `WITH CHECK OPTION` on views.
 
 ## Building from source
 

@@ -41,22 +41,48 @@ class RenderedFileTest
     @Test
     void ordersEveryKindInCanonicalOrder()
     {
-        List<RenderedObject> objects = new ArrayList<>();
-        for (ObjectKind kind : ObjectKind.values()) {
-            if (kind == ObjectKind.SCHEMA) {
-                objects.add(RenderedObject.of(kind, "app", "app", "COMMENT ON SCHEMA app"));
-                continue;
-            }
-            objects.add(RenderedObject.of(kind, "app", "b_" + kind.name().toLowerCase(java.util.Locale.ROOT), "CREATE " + kind + " b"));
-            objects.add(RenderedObject.of(kind, "app", "a_" + kind.name().toLowerCase(java.util.Locale.ROOT), "CREATE " + kind + " a"));
-        }
+        List<RenderedObject> objects = everyKind();
         Collections.shuffle(objects, new Random(7));
 
-        assertThat(ObjectKind.values()).containsExactly(ObjectKind.SCHEMA, ObjectKind.TYPE, ObjectKind.DOMAIN, ObjectKind.SEQUENCE,
-            ObjectKind.TABLE, ObjectKind.FUNCTION, ObjectKind.PROCEDURE, ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW);
-        assertThat(RenderedFile.sorted(objects, RenderOrder.CANONICAL)).extracting(RenderedObject::name).containsExactly(
-            "app", "a_type", "b_type", "a_domain", "b_domain", "a_sequence", "b_sequence", "a_table", "b_table", "a_function", "b_function", "a_procedure", "b_procedure",
-            "a_view", "b_view", "a_materialized_view", "b_materialized_view");
+        assertThat(ObjectKind.values()).containsExactly(ObjectKind.SCHEMA, ObjectKind.TYPE, ObjectKind.DOMAIN, ObjectKind.SEQUENCE, ObjectKind.TABLE, ObjectKind.FUNCTION,
+            ObjectKind.PROCEDURE, ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW, ObjectKind.EXTENSION, ObjectKind.FOREIGN_DATA_WRAPPER, ObjectKind.FOREIGN_SERVER,
+            ObjectKind.TRIGGER, ObjectKind.RULE);
+        assertThat(RenderedFile.sorted(objects, RenderOrder.CANONICAL)).extracting(RenderedObject::name).containsExactlyElementsOf(names(StatementKind.SCHEMA,
+            StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.SEQUENCE, StatementKind.TABLE, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW,
+            StatementKind.MATERIALIZED_VIEW, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER, StatementKind.TRIGGER,
+            StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.GRANT));
+    }
+
+    /** Two statements of every kind, {@code a_<kind>} and {@code b_<kind>}, in the schema {@code app}, those of another object belonging to {@code app.t}. */
+    private static List<RenderedObject> everyKind()
+    {
+        List<RenderedObject> objects = new ArrayList<>();
+        for (StatementKind kind : StatementKind.values()) {
+            if (kind == StatementKind.SCHEMA) {
+                objects.add(RenderedObject.of(ObjectKind.SCHEMA, "app", "app", "COMMENT ON SCHEMA app"));
+                continue;
+            }
+            for (String prefix : List.of("b_", "a_")) {
+                objects.add(new RenderedObject(kind, "app", kind.ownedByAnother() ? "t" : "", prefix + kind.name().toLowerCase(java.util.Locale.ROOT), List.of(), "CREATE " + kind,
+                    List.of()));
+            }
+        }
+        return objects;
+    }
+
+    /** The names of {@link #everyKind()} in the order of the kinds. */
+    private static List<String> names(StatementKind... kinds)
+    {
+        List<String> names = new ArrayList<>();
+        for (StatementKind kind : kinds) {
+            if (kind == StatementKind.SCHEMA) {
+                names.add("app");
+                continue;
+            }
+            names.add("a_" + kind.name().toLowerCase(java.util.Locale.ROOT));
+            names.add("b_" + kind.name().toLowerCase(java.util.Locale.ROOT));
+        }
+        return names;
     }
 
     @Test
@@ -161,22 +187,17 @@ class RenderedFileTest
     @Test
     void theLoadOrderPrefersKindsWithSequencesBeforeTypesThenSchemaThenName()
     {
-        List<RenderedObject> objects = new ArrayList<>();
-        for (ObjectKind kind : ObjectKind.values()) {
-            if (kind == ObjectKind.SCHEMA) {
-                objects.add(RenderedObject.of(kind, "app", "app", "COMMENT ON SCHEMA app"));
-                continue;
-            }
-            objects.add(RenderedObject.of(kind, "app", "b_" + kind.name().toLowerCase(java.util.Locale.ROOT), "CREATE " + kind + " b"));
-            objects.add(RenderedObject.of(kind, "app", "a_" + kind.name().toLowerCase(java.util.Locale.ROOT), "CREATE " + kind + " a"));
-        }
+        List<RenderedObject> objects = everyKind();
         objects.add(RenderedObject.table("other", "a_table", "CREATE TABLE c"));
+        List<String> expected = new ArrayList<>(names(StatementKind.SCHEMA, StatementKind.EXTENSION, StatementKind.FOREIGN_DATA_WRAPPER, StatementKind.FOREIGN_SERVER,
+            StatementKind.SEQUENCE, StatementKind.TYPE, StatementKind.DOMAIN, StatementKind.TABLE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY,
+            StatementKind.SEQUENCE_OWNER, StatementKind.FUNCTION, StatementKind.PROCEDURE, StatementKind.VIEW, StatementKind.MATERIALIZED_VIEW, StatementKind.TRIGGER,
+            StatementKind.RULE, StatementKind.GRANT).stream().map(name -> "app." + name).toList());
+        expected.add(expected.indexOf("app.b_table") + 1, "other.a_table");
         Random random = new Random(11);
         for (int i = 0; i < 10; i++) {
             Collections.shuffle(objects, random);
-            assertThat(RenderedFile.sorted(objects, RenderOrder.LOAD)).extracting(o -> o.schema() + "." + o.name()).containsExactly(
-                "app.app", "app.a_sequence", "app.b_sequence", "app.a_type", "app.b_type", "app.a_domain", "app.b_domain", "app.a_table", "app.b_table", "other.a_table",
-                "app.a_function", "app.b_function", "app.a_procedure", "app.b_procedure", "app.a_view", "app.b_view", "app.a_materialized_view", "app.b_materialized_view");
+            assertThat(RenderedFile.sorted(objects, RenderOrder.LOAD)).extracting(o -> o.schema() + "." + o.name()).containsExactlyElementsOf(expected);
         }
     }
 
@@ -227,7 +248,8 @@ class RenderedFileTest
         assertThat(StatementKind.LOAD).containsExactlyInAnyOrder(StatementKind.values());
         List<StatementKind> modelKinds = Arrays.stream(ObjectKind.values()).map(StatementKind::of).toList();
         assertThat(Arrays.asList(StatementKind.values()).subList(0, modelKinds.size())).isEqualTo(modelKinds);
-        assertThat(Arrays.stream(StatementKind.values()).filter(kind -> !kind.ownedByAnother()).toList()).isEqualTo(modelKinds);
+        assertThat(Arrays.stream(StatementKind.values()).filter(StatementKind::ownedByAnother).toList())
+            .containsExactly(StatementKind.TRIGGER, StatementKind.RULE, StatementKind.CONSTRAINT, StatementKind.FOREIGN_KEY, StatementKind.SEQUENCE_OWNER, StatementKind.GRANT);
     }
 
     @Test

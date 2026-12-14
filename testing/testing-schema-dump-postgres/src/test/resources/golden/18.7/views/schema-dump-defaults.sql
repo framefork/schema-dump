@@ -167,10 +167,11 @@ COMMENT ON y
     ((2 * '-3'::integer) * id) AS k
    FROM app.customer;
 
-CREATE VIEW app.options AS
+CREATE VIEW app.options WITH (security_invoker='true', security_barrier='true') AS
  SELECT id
    FROM app.customer
-  WHERE (id > 1);
+  WHERE (id > 1)
+  WITH LOCAL CHECK OPTION;
 
 CREATE VIEW app.over_stored AS
  SELECT id,

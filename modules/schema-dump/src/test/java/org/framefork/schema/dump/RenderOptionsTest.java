@@ -3,6 +3,7 @@ package org.framefork.schema.dump;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class RenderOptionsTest
@@ -23,9 +24,12 @@ class RenderOptionsTest
         assertThat(options.stripTableOptions()).isFalse();
         assertThat(options.definer()).isEqualTo(DefinerMode.KEEP);
         assertThat(options.mysqlProcedurePlaceholderMessage()).isEqualTo("body not dumped");
+        assertThat(List.of(options.fullAggregates(), options.viewOptions(), options.sequenceOptions(), options.typedTables(), options.notNullConstraints())).containsOnly(true);
+        assertThat(List.of(options.foreignServerOptions(), options.extensionVersions())).containsOnly(false);
         assertThat(RenderOptions.builder().columnAnnotations(true).build().columnAnnotations().test(null)).isTrue();
         assertThat(options).hasToString("RenderOptions[order=LOAD, views=FULL, routines=FULL, annotations=false, columnAnnotations=none, dependencies=RENDER, stripAutoIncrement=true,"
-            + " stripTableOptions=false, definer=KEEP, mysqlProcedurePlaceholderMessage=body not dumped]");
+            + " stripTableOptions=false, definer=KEEP, mysqlProcedurePlaceholderMessage=body not dumped, fullAggregates=true, viewOptions=true, sequenceOptions=true,"
+            + " typedTables=true, notNullConstraints=true, foreignServerOptions=false, extensionVersions=false]");
     }
 
     @Test

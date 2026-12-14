@@ -11,6 +11,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +56,10 @@ import org.testcontainers.utility.DockerImageName;
 abstract class PostgresGoldenSuite
 {
 
+    /** The kinds that jooq-schema-snapshot loads. */
+    static final Set<ObjectKind> JOOQ_KINDS = EnumSet.of(ObjectKind.SCHEMA, ObjectKind.TYPE, ObjectKind.DOMAIN, ObjectKind.SEQUENCE, ObjectKind.TABLE, ObjectKind.FUNCTION,
+        ObjectKind.PROCEDURE, ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW);
+
     /** The schemas of a fixture whose file does not say otherwise. */
     private static final List<String> SCHEMAS = List.of("app", "app_reporting");
 
@@ -68,8 +73,8 @@ abstract class PostgresGoldenSuite
     /** The names of the fixture files, in the order they load. {@code overloads} loads last, as it takes the OIDs of the cluster up to 100000. */
     List<String> fixtures()
     {
-        return List.of("columns", "constraints", "extension-names", "extensions", "indexes", "names", "partitions", "routine-comments", "routines", "search-path",
-            "search-path-routines", "sequences", "types", "views");
+        return List.of("columns", "constraints", "extension-names", "extensions", "foreign-key-cycle", "indexes", "names", "partitions", "routine-comments", "routines", "rules",
+            "search-path", "search-path-routines", "sequence-values", "sequences", "shipped-extension", "triggers", "types", "views");
     }
 
     /**
@@ -100,7 +105,7 @@ abstract class PostgresGoldenSuite
 
         RenderOptions render()
         {
-            return RenderOptions.builder().order(RenderOrder.CANONICAL).views(views).routines(routines).columnAnnotations(true).annotations(true).build();
+            return jooqProfile().views(views).routines(routines).columnAnnotations(true).annotations(true).build();
         }
     }
 
@@ -121,7 +126,7 @@ abstract class PostgresGoldenSuite
         }
         cases.add(of("extensions", "full_extension-objects-false", load("extensions").extensionObjects(false), Modes.FULL));
         cases.add(new Case("views", "header-never", load("views").build(),
-            RenderOptions.builder().order(RenderOrder.CANONICAL).views(CodeMode.FULL).routines(CodeMode.SIGNATURES).annotations(true).build(), null));
+            jooqProfile().views(CodeMode.FULL).routines(CodeMode.SIGNATURES).annotations(true).build(), null));
         cases.add(of("constraints", "signatures_excludes-customer", load("constraints").excludes("app\\.customer"), Modes.SIGNATURES));
         cases.add(of("sequences", "signatures_excludes-serials-shared-1-own-seq", load("sequences").excludes("app\\.(serials|shared_1|own_seq)"), Modes.SIGNATURES));
         cases.add(of("types", "signatures_excludes-state-amount-address-over-checked-day-counter", load("types").excludes("app\\.(state|amount|address|over_checked|day|counter)"),
@@ -135,7 +140,8 @@ abstract class PostgresGoldenSuite
         for (String fixture : allFixtures()) {
             cases.add(new Case(fixture, "schema-dump-defaults", LoadOptions.builder().schemas(schemas(fixture)).build(), RenderOptions.defaults(), null));
         }
-        cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build(), Modes.SIGNATURES.render(), "app_reporting"));
+        cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.builder().kinds(JOOQ_KINDS).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build(),
+            Modes.SIGNATURES.render(), "app_reporting"));
         return cases;
     }
 
@@ -152,7 +158,14 @@ abstract class PostgresGoldenSuite
     /** The fixture's schemas, with the load options of jooq-schema-snapshot, which load an object whose definition the user may not read as a signature. */
     private static LoadOptions.Builder load(String fixture) throws IOException
     {
-        return LoadOptions.builder().schemas(schemas(fixture)).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES);
+        return LoadOptions.builder().schemas(schemas(fixture)).kinds(JOOQ_KINDS).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES);
+    }
+
+    /** The render options that jooq-schema-snapshot sets besides the code modes and annotations: the canonical order, and none of the newer statements. */
+    static RenderOptions.Builder jooqProfile()
+    {
+        return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
+            .foreignServerOptions(false).extensionVersions(false);
     }
 
     @BeforeAll
@@ -207,7 +220,7 @@ abstract class PostgresGoldenSuite
             assertThatThrownBy(() -> SchemaRenderer.render(ignored, Modes.SIGNATURES.render()))
                 .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("which the model does not hold. Load the model with the dependency mode load, or render it with the dependency mode skip");
-            RenderOptions skip = RenderOptions.builder().order(RenderOrder.CANONICAL).views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true)
+            RenderOptions skip = jooqProfile().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).annotations(true).columnAnnotations(true)
                 .dependencies(DependencyRenderMode.SKIP).build();
             assertThat(SchemaRenderer.render(ignored, skip)).isEqualTo(SchemaRenderer.render(loaded, skip));
         }
@@ -244,8 +257,9 @@ abstract class PostgresGoldenSuite
     void aLoadOfSomeKindsHoldsWhatAFullLoadHoldsOfThem() throws Exception
     {
         List<Set<ObjectKind>> kindSets = List.of(Set.of(ObjectKind.TABLE), Set.of(ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW), Set.of(ObjectKind.FUNCTION),
-            Set.of(ObjectKind.PROCEDURE), Set.of(ObjectKind.TYPE, ObjectKind.DOMAIN), Set.of(ObjectKind.SEQUENCE, ObjectKind.SCHEMA));
-        for (String fixture : List.of("routines", "types", "views", "sequences", "constraints")) {
+            Set.of(ObjectKind.PROCEDURE), Set.of(ObjectKind.TYPE, ObjectKind.DOMAIN), Set.of(ObjectKind.SEQUENCE, ObjectKind.SCHEMA), Set.of(ObjectKind.TRIGGER),
+            Set.of(ObjectKind.RULE), Set.of(ObjectKind.EXTENSION), Set.of(ObjectKind.FOREIGN_SERVER), Set.of(ObjectKind.FOREIGN_DATA_WRAPPER));
+        for (String fixture : List.of("routines", "types", "views", "sequences", "constraints", "columns", "triggers", "rules", "shipped-extension", "extensions")) {
             try (Connection connection = connection(fixture)) {
                 SchemaModel full = SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas(fixture)).build());
                 for (Set<ObjectKind> kinds : kindSets) {
@@ -254,6 +268,14 @@ abstract class PostgresGoldenSuite
                     assertThat(some.objects().stream().filter(object -> !object.dependency()).toList()).as(fixture + " " + kinds)
                         .containsExactlyInAnyOrderElementsOf(full.objects().stream().filter(object -> kinds.contains(object.kind()) && !object.dependency()).toList());
                 }
+            }
+        }
+        // The kinds of the objects of a table, or of a foreign table, select them without the table.
+        for (Map.Entry<String, ObjectKind> loads : Map.of("triggers", ObjectKind.TRIGGER, "rules", ObjectKind.RULE, "shipped-extension", ObjectKind.EXTENSION, "columns",
+            ObjectKind.FOREIGN_SERVER).entrySet()) {
+            try (Connection connection = connection(loads.getKey())) {
+                assertThat(SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas(loads.getKey())).kinds(loads.getValue()).build()).objects()).as(loads.toString())
+                    .isNotEmpty().allSatisfy(object -> assertThat(object.kind()).isEqualTo(loads.getValue()));
             }
         }
     }

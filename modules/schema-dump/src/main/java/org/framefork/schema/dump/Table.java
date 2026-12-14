@@ -30,11 +30,21 @@ import org.jspecify.annotations.Nullable;
  *     {@link Long#toUnsignedString(long)}.
  * @param options the other options that {@link #showCreate()} has after the closing parenthesis of its columns, in their order; empty on PostgreSQL. The list
  *     is best-effort: it leaves out the options in version comments, such as {@code /*!50100 TABLESPACE `t` *}{@code /}.
+ * @param ofType the composite type of a PostgreSQL typed table, created with {@code OF}, which gives it its columns; null for any other table
  */
 public record Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
     List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
-    @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options) implements DatabaseObject
+    @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType) implements DatabaseObject
 {
+
+    /** A table that is not a typed table. */
+    public Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
+        List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
+        @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options)
+    {
+        this(name, type, unlogged, partition, partitionBound, partitionKey, server, columns, constraints, indexes, parents, comment, dependency, dependsOn, showCreate, autoIncrement,
+            options, null);
+    }
 
     public Table
     {
@@ -82,10 +92,20 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
      * @param index the index the constraint uses: its own one, or for a foreign key the unique index of the referenced table; null when there is none
      * @param matchingUniqueIndexes for a foreign key, how many unique indexes of the referenced table cover exactly its referenced columns
      * @param implicit whether the database made the constraint out of one of a partitioned table, and no statement creates it
+     * @param local whether the table defines the constraint itself, and not only inherits it from a parent
+     * @param validated whether the database checked it against the rows; false for one added {@code NOT VALID}
+     * @param fromParentTable whether the database made it when the table became a partition, out of a constraint of the partitioned table
      */
     public record Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-        @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit)
+        @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable)
     {
+
+        /** A constraint that the table defines itself and the database validated. */
+        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
+            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit)
+        {
+            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, true, true, false);
+        }
     }
 
     /** What a constraint of a table is. */

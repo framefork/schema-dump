@@ -18,9 +18,12 @@ import org.jspecify.annotations.Nullable;
  * @param showCreate the statement that MySQL's {@code SHOW CREATE VIEW} prints, untouched, whose select leaves out the view's own schema; null on
  *     PostgreSQL, and null with the definition
  * @param definer the account a MySQL view runs its select as, {@code user@host} as {@code information_schema.VIEWS} prints it; null on PostgreSQL
+ * @param options the options of a PostgreSQL view, such as {@code security_barrier}, or the storage parameters of a materialized view, in their order,
+ *     without the check option
+ * @param checkOption the check option of a view, or null when it has none
  */
 public record View(ObjectName name, boolean materialized, List<Column> columns, @Nullable String definition, List<Index> indexes, @Nullable String comment, boolean dependency,
-    List<Reference> dependsOn, @Nullable String showCreate, @Nullable String definer) implements DatabaseObject
+    List<Reference> dependsOn, @Nullable String showCreate, @Nullable String definer, List<CatalogOption> options, @Nullable CheckOption checkOption) implements DatabaseObject
 {
 
     public View
@@ -28,6 +31,23 @@ public record View(ObjectName name, boolean materialized, List<Column> columns, 
         columns = List.copyOf(columns);
         indexes = List.copyOf(indexes);
         dependsOn = List.copyOf(dependsOn);
+        options = List.copyOf(options);
+    }
+
+    /** A view without options and without a check option. */
+    public View(ObjectName name, boolean materialized, List<Column> columns, @Nullable String definition, List<Index> indexes, @Nullable String comment, boolean dependency,
+        List<Reference> dependsOn, @Nullable String showCreate, @Nullable String definer)
+    {
+        this(name, materialized, columns, definition, indexes, comment, dependency, dependsOn, showCreate, definer, List.of(), null);
+    }
+
+    /** Which rows a view with {@code WITH CHECK OPTION} lets an insert or update write. */
+    public enum CheckOption
+    {
+        /** The rows that the view's own condition accepts. */
+        LOCAL,
+        /** The rows that the conditions of the view and of the views under it accept. */
+        CASCADED,
     }
 
     @Override

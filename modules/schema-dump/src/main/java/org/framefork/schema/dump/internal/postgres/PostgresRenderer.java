@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.framefork.schema.dump.CatalogOption;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.CompositeType;
@@ -27,6 +28,9 @@ import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Domain;
 import org.framefork.schema.dump.EnumType;
+import org.framefork.schema.dump.Extension;
+import org.framefork.schema.dump.ForeignDataWrapper;
+import org.framefork.schema.dump.ForeignServer;
 import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
@@ -34,22 +38,25 @@ import org.framefork.schema.dump.RangeType;
 import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
+import org.framefork.schema.dump.Rule;
 import org.framefork.schema.dump.Schema;
-import org.framefork.schema.dump.SchemaRenderException;
-import org.framefork.schema.dump.SchemaRenderException.MissingDependency;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException.MissingDependency;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.Sequence;
 import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.format.Annotations;
 import org.framefork.schema.dump.format.ColumnAnnotation;
 import org.framefork.schema.dump.format.PostgresBodyQuote;
 import org.framefork.schema.dump.format.PostgresRoutinePlaceholder;
 import org.framefork.schema.dump.format.PostgresViewPlaceholder;
-import org.framefork.schema.dump.internal.LoadEdges;
 import org.framefork.schema.dump.internal.LoadEdges.ObjectStatement;
+import org.framefork.schema.dump.internal.LoadEdges;
 import org.framefork.schema.dump.internal.RenderedFile;
 import org.framefork.schema.dump.internal.RenderedObject;
+import org.framefork.schema.dump.internal.StatementKind;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -57,8 +64,12 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Names of objects and of types outside {@code pg_catalog} come with their schema. Expressions are the text PostgreSQL printed for them.
  *
- * <p>Left out: the options of identity columns and their sequences, storage parameters, the options of views and their {@code WITH CHECK OPTION}, and the
- * comments of indexes and constraints.
+ * <p>Left out: the storage parameters of tables, the comments of indexes and constraints, and the comments of extensions, which their control files set. The
+ * options of views, of sequences and identity columns, of typed tables, of {@code NOT NULL} constraints, of aggregates, of foreign servers and the versions
+ * of extensions are there as the {@link RenderOptions} say.
+ *
+ * <p>A trigger or rule is in the file when its table or view is a selected one that the file holds. Its firing state, when it is not the default, follows
+ * it as an {@code ALTER TABLE}.
  *
  * <p>With the view mode {@link CodeMode#SIGNATURES}, a {@link PostgresViewPlaceholder} stands for a view's select; with {@link CodeMode#FULL}, the select is
  * the one PostgreSQL printed. With the routine mode {@link CodeMode#SIGNATURES}, a placeholder that fails when it is called stands for the body of a function
@@ -124,13 +135,26 @@ public final class PostgresRenderer
                 case Domain domain -> objects.add(new ObjectStatement(domain, domain(domain, false)));
                 case Sequence sequence -> {
                     if (selectedRelations.containsAll(sequence.serialColumnTables())) {
-                        objects.add(new ObjectStatement(sequence, sequence(sequence)));
+                        objects.add(new ObjectStatement(sequence, sequence(sequence, options)));
                     }
                 }
-                case Table table -> objects.add(new ObjectStatement(table, table(table)));
-                case Routine routine -> objects.add(new ObjectStatement(routine, routine(routine, tableRoutines.contains(routine), options.routines())));
+                case Table table -> objects.add(new ObjectStatement(table, table(table, options)));
+                case Routine routine -> objects.add(new ObjectStatement(routine, routine(routine, tableRoutines.contains(routine), options)));
                 case View view -> objects.add(new ObjectStatement(view, view(view, false, options)));
                 case RangeType range -> throw new IllegalStateException("A range type among the selected objects: " + range.name());
+                case Extension extension -> objects.add(new ObjectStatement(extension, extension(extension, options)));
+                case ForeignDataWrapper wrapper -> objects.add(new ObjectStatement(wrapper, wrapper(wrapper)));
+                case ForeignServer server -> objects.add(new ObjectStatement(server, server(server, options)));
+                case Trigger trigger -> {
+                    if (selectedRelations.contains(trigger.table())) {
+                        objects.add(new ObjectStatement(trigger, trigger(trigger)));
+                    }
+                }
+                case Rule rule -> {
+                    if (selectedRelations.contains(rule.table())) {
+                        objects.add(new ObjectStatement(rule, rule(rule)));
+                    }
+                }
             }
         }
         ranges.stream().filter(range -> withDependencies || !range.dependency()).forEach(range -> objects.add(new ObjectStatement(range, rangeType(range))));
@@ -280,7 +304,8 @@ public final class PostgresRenderer
     private static RenderedObject compositeType(CompositeType type, boolean onlyColumns)
     {
         boolean dependency = onlyColumns || type.dependency();
-        StringBuilder statement = new StringBuilder("CREATE TYPE ").append(type.name().sql()).append(" AS ").append(lines(type.attributes().stream().map(PostgresRenderer::item).toList()))
+        StringBuilder statement = new StringBuilder("CREATE TYPE ").append(type.name().sql()).append(" AS ")
+            .append(lines(type.attributes().stream().map(column -> item(column, ColumnStyle.PLAIN)).toList()))
             .append(comment("TYPE", type.name().sql(), dependency ? null : type.comment()));
         if (!dependency) {
             statement.append(columnComments(type.name().sql(), type.attributes()));
@@ -338,24 +363,36 @@ public final class PostgresRenderer
         return new RenderedObject(domain.name().schema(), domain.name().name(), ObjectKind.DOMAIN, headers, statement.toString());
     }
 
-    private static RenderedObject sequence(Sequence sequence)
+    private static RenderedObject sequence(Sequence sequence, RenderOptions options)
     {
         String quoted = sequence.name().sql();
         String statement = "CREATE SEQUENCE " + quoted + " AS " + sequence.dataType().sql()
             + " START " + sequence.start() + " INCREMENT " + sequence.increment()
-            + " MINVALUE " + sequence.minValue() + " MAXVALUE " + sequence.maxValue() + (sequence.cycle() ? " CYCLE" : "")
+            + " MINVALUE " + sequence.minValue() + " MAXVALUE " + sequence.maxValue() + (options.sequenceOptions() && sequence.cache() != 1 ? " CACHE " + sequence.cache() : "")
+            + (sequence.cycle() ? " CYCLE" : "")
             + comment("SEQUENCE", quoted, sequence.comment());
         return RenderedObject.of(ObjectKind.SEQUENCE, sequence.name().schema(), sequence.name().name(), statement);
     }
 
-    private static RenderedObject table(Table table)
+    private static RenderedObject table(Table table, RenderOptions options)
     {
         if (table.dependency()) {
             return rowTable(table);
         }
         List<String> headers = new ArrayList<>(arrayTypeAnnotations(table.columns()));
         List<String> items = new ArrayList<>();
-        table.columns().forEach(column -> items.add(item(column)));
+        ColumnStyle style = new ColumnStyle(table.name().name(), options.sequenceOptions(), options.notNullConstraints());
+        ObjectName ofType = options.typedTables() ? table.ofType() : null;
+        for (Column column : table.columns()) {
+            if (ofType == null) {
+                items.add(item(column, style));
+            } else {
+                String constraints = columnConstraints(column, style);
+                if (!constraints.isEmpty()) {
+                    items.add(column.name().sql() + " WITH OPTIONS" + constraints);
+                }
+            }
+        }
         for (Table.Constraint constraint : table.constraints()) {
             String definition = constraint.definition();
             if (constraint.type() == Table.ConstraintType.FOREIGN_KEY) {
@@ -373,7 +410,12 @@ public final class PostgresRenderer
         }
         String quoted = table.name().sql();
         boolean foreign = table.type() == Table.Type.FOREIGN;
-        StringBuilder statement = new StringBuilder(foreign ? "CREATE FOREIGN TABLE " : table.unlogged() ? "CREATE UNLOGGED TABLE " : "CREATE TABLE ").append(quoted).append(' ').append(lines(items));
+        StringBuilder statement = new StringBuilder(foreign ? "CREATE FOREIGN TABLE " : table.unlogged() ? "CREATE UNLOGGED TABLE " : "CREATE TABLE ").append(quoted).append(' ');
+        if (ofType == null) {
+            statement.append(lines(items));
+        } else {
+            statement.append("OF ").append(ofType.sql()).append(items.isEmpty() ? "" : " " + lines(items));
+        }
         if (table.partitionKey() != null) {
             statement.append(" PARTITION BY ").append(table.partitionKey());
         }
@@ -399,7 +441,7 @@ public final class PostgresRenderer
     {
         List<String> headers = new ArrayList<>(arrayTypeAnnotations(table.columns()));
         headers.add(Annotations.line(Annotations.NOT_GENERATED));
-        String statement = "CREATE TABLE " + table.name().sql() + " " + lines(table.columns().stream().map(PostgresRenderer::item).toList());
+        String statement = "CREATE TABLE " + table.name().sql() + " " + lines(table.columns().stream().map(column -> item(column, ColumnStyle.PLAIN)).toList());
         return new RenderedObject(table.name().schema(), table.name().name(), ObjectKind.TABLE, headers, statement);
     }
 
@@ -424,8 +466,14 @@ public final class PostgresRenderer
             ? Objects.requireNonNull(view.definition(), () -> "the select of the view " + view.name())
             : PostgresViewPlaceholder.select(view.columns().stream().map(column -> new PostgresViewPlaceholder.Column(column.name().sql(), column.type().sql())).toList());
         String kind = view.materialized() ? "MATERIALIZED VIEW" : "VIEW";
-        StringBuilder statement = new StringBuilder("CREATE ").append(kind).append(' ').append(quoted).append(" AS\n")
-            .append(select.endsWith(";") ? select.substring(0, select.length() - 1) : select);
+        boolean withOptions = options.viewOptions() && !dependency;
+        StringBuilder statement = new StringBuilder("CREATE ").append(kind).append(' ').append(quoted)
+            .append(withOptions && !view.options().isEmpty() ? " WITH (" + view.options().stream().map(option -> option.name() + "=" + literal(option.value()))
+                .collect(Collectors.joining(", ")) + ")" : "")
+            .append(" AS\n").append(select.endsWith(";") ? select.substring(0, select.length() - 1) : select);
+        if (withOptions && options.views() == CodeMode.FULL && view.checkOption() != null) {
+            statement.append("\n  WITH ").append(view.checkOption().name()).append(" CHECK OPTION");
+        }
         for (Column column : view.columns()) {
             if (column.defaultValue() != null) {
                 statement.append(";\nALTER VIEW ").append(quoted).append(" ALTER COLUMN ").append(column.name().sql()).append(" SET DEFAULT ").append(column.defaultValue());
@@ -454,8 +502,9 @@ public final class PostgresRenderer
     }
 
     /** @param table whether the routine gets {@link Annotations#TABLE} */
-    private static RenderedObject routine(Routine routine, boolean table, CodeMode mode)
+    private static RenderedObject routine(Routine routine, boolean table, RenderOptions options)
     {
+        CodeMode mode = options.routines();
         Routine.Aggregate aggregate = routine.aggregate();
         List<String> inputTypes = routine.argumentTypes().stream().map(DataType::sql).toList();
         String signature = aggregate != null && inputTypes.isEmpty() ? "(*)" : "(" + String.join(", ", inputTypes) + ")";
@@ -469,7 +518,7 @@ public final class PostgresRenderer
         String statement;
         if (aggregate != null) {
             headers.add(Annotations.line(Annotations.RETURNS, returnType(routine).sql()));
-            statement = aggregateStatement(routine, aggregate);
+            statement = options.fullAggregates() ? fullAggregateStatement(routine, aggregate) : aggregateStatement(routine, aggregate);
         } else if (mode == CodeMode.FULL) {
             statement = declaration(routine) + "\n" + code(Objects.requireNonNull(routine.definition(), () -> "the definition of " + routine.name()),
                 Objects.requireNonNull(routine.definitionArguments(), "the arguments of a definition"), routine.definitionResult(), routine.sqlBody());
@@ -533,6 +582,144 @@ public final class PostgresRenderer
             + (aggregate.initialValue() == null ? "" : ", INITCOND = " + literal(aggregate.initialValue())) + ")";
     }
 
+    /** An aggregate with every option that it has, as {@code CREATE AGGREGATE} states it. */
+    private static String fullAggregateStatement(Routine routine, Routine.Aggregate aggregate)
+    {
+        List<String> parameters = routine.parameters().stream().map(PostgresRenderer::item).toList();
+        String signature;
+        if (aggregate.kind() == Routine.Aggregate.Kind.NORMAL) {
+            signature = parameters.isEmpty() ? "(*)" : "(" + String.join(", ", parameters) + ")";
+        } else if (!parameters.isEmpty() && aggregate.directArguments() == parameters.size() && routine.parameters().getLast().mode() == Routine.Mode.VARIADIC) {
+            // A variadic direct argument stands for the aggregated ones too, as PostgreSQL prints it.
+            signature = "(" + String.join(", ", parameters) + " ORDER BY " + parameters.getLast() + ")";
+        } else {
+            List<String> direct = parameters.subList(0, aggregate.directArguments());
+            signature = "(" + (direct.isEmpty() ? "" : String.join(", ", direct) + " ") + "ORDER BY "
+                + String.join(", ", parameters.subList(aggregate.directArguments(), parameters.size())) + ")";
+        }
+        Routine.Aggregate.Modify defaultModify = aggregate.kind() == Routine.Aggregate.Kind.NORMAL ? Routine.Aggregate.Modify.READ_ONLY : Routine.Aggregate.Modify.READ_WRITE;
+        List<String> items = new ArrayList<>();
+        items.add("SFUNC = " + aggregate.stateFunction().sql());
+        items.add("STYPE = " + aggregate.stateType().sql());
+        if (aggregate.stateSpace() != 0) {
+            items.add("SSPACE = " + aggregate.stateSpace());
+        }
+        if (aggregate.finalFunction() != null) {
+            items.add("FINALFUNC = " + aggregate.finalFunction().sql());
+        }
+        if (aggregate.finalExtra()) {
+            items.add("FINALFUNC_EXTRA");
+        }
+        if (aggregate.finalModify() != defaultModify) {
+            items.add("FINALFUNC_MODIFY = " + aggregate.finalModify().name());
+        }
+        if (aggregate.combineFunction() != null) {
+            items.add("COMBINEFUNC = " + aggregate.combineFunction().sql());
+        }
+        if (aggregate.serialFunction() != null) {
+            items.add("SERIALFUNC = " + aggregate.serialFunction().sql());
+        }
+        if (aggregate.deserialFunction() != null) {
+            items.add("DESERIALFUNC = " + aggregate.deserialFunction().sql());
+        }
+        if (aggregate.initialValue() != null) {
+            items.add("INITCOND = " + literal(aggregate.initialValue()));
+        }
+        Routine.Aggregate.Moving moving = aggregate.moving();
+        if (moving != null) {
+            items.add("MSFUNC = " + moving.stateFunction().sql());
+            items.add("MINVFUNC = " + moving.inverseFunction().sql());
+            items.add("MSTYPE = " + moving.stateType().sql());
+            if (moving.stateSpace() != 0) {
+                items.add("MSSPACE = " + moving.stateSpace());
+            }
+            if (moving.finalFunction() != null) {
+                items.add("MFINALFUNC = " + moving.finalFunction().sql());
+            }
+            if (moving.finalExtra()) {
+                items.add("MFINALFUNC_EXTRA");
+            }
+            if (moving.finalModify() != defaultModify) {
+                items.add("MFINALFUNC_MODIFY = " + moving.finalModify().name());
+            }
+            if (moving.initialValue() != null) {
+                items.add("MINITCOND = " + literal(moving.initialValue()));
+            }
+        }
+        if (aggregate.sortOperator() != null) {
+            items.add("SORTOP = OPERATOR(" + aggregate.sortOperator().sql() + ")");
+        }
+        if (aggregate.parallel() != Routine.Aggregate.Parallel.UNSAFE) {
+            items.add("PARALLEL = " + aggregate.parallel().name());
+        }
+        if (aggregate.kind() == Routine.Aggregate.Kind.HYPOTHETICAL) {
+            items.add("HYPOTHETICAL");
+        }
+        return "CREATE AGGREGATE " + routine.name().sql() + signature + " (" + String.join(", ", items) + ")";
+    }
+
+    private static RenderedObject extension(Extension extension, RenderOptions options)
+    {
+        return RenderedObject.of(ObjectKind.EXTENSION, extension.name().schema(), extension.name().name(), "CREATE EXTENSION IF NOT EXISTS " + extension.name().quotedName()
+            + " WITH SCHEMA " + extension.name().quotedSchema() + (options.extensionVersions() ? " VERSION " + literal(extension.version()) : ""));
+    }
+
+    private static RenderedObject wrapper(ForeignDataWrapper wrapper)
+    {
+        String quoted = wrapper.name().sql();
+        String statement = "CREATE FOREIGN DATA WRAPPER " + quoted + (wrapper.handler() == null ? "" : " HANDLER " + wrapper.handler().sql())
+            + (wrapper.validator() == null ? "" : " VALIDATOR " + wrapper.validator().sql()) + options(wrapper.options())
+            + comment("FOREIGN DATA WRAPPER", quoted, wrapper.comment());
+        return RenderedObject.of(ObjectKind.FOREIGN_DATA_WRAPPER, wrapper.name().schema(), wrapper.name().name(), statement);
+    }
+
+    private static RenderedObject server(ForeignServer server, RenderOptions options)
+    {
+        String quoted = server.name().sql();
+        String statement = "CREATE SERVER " + quoted + (server.type() == null ? "" : " TYPE " + literal(server.type()))
+            + (server.version() == null ? "" : " VERSION " + literal(server.version())) + " FOREIGN DATA WRAPPER " + server.wrapper().sql()
+            + (options.foreignServerOptions() ? options(server.options()) : "") + comment("SERVER", quoted, server.comment());
+        return RenderedObject.of(ObjectKind.FOREIGN_SERVER, server.name().schema(), server.name().name(), statement);
+    }
+
+    /** {@code OPTIONS (…)} after another clause, or the empty string without options. */
+    private static String options(List<CatalogOption> options)
+    {
+        return options.isEmpty() ? "" : options.stream().map(option -> identifier(option.name()) + " " + literal(option.value())).collect(Collectors.joining(", ", " OPTIONS (", ")"));
+    }
+
+    /** A name as an SQL identifier, in double quotes unless it is a plain lower-case one. */
+    private static String identifier(String name)
+    {
+        return name.matches("[a-z_][a-z0-9_]*") ? name : "\"" + name.replace("\"", "\"\"") + "\"";
+    }
+
+    private static RenderedObject trigger(Trigger trigger)
+    {
+        String on = trigger.name().quotedName() + " ON " + trigger.table().sql();
+        String statement = trigger.definition() + firingState(trigger.table(), "TRIGGER", trigger.name(), trigger.state()) + comment("TRIGGER", on, trigger.comment());
+        return new RenderedObject(StatementKind.TRIGGER, trigger.table().schema(), trigger.table().name(), trigger.name().name(), List.of(), statement, List.of());
+    }
+
+    private static RenderedObject rule(Rule rule)
+    {
+        String on = rule.name().quotedName() + " ON " + rule.table().sql();
+        String statement = rule.definition() + firingState(rule.table(), "RULE", rule.name(), rule.state()) + comment("RULE", on, rule.comment());
+        return new RenderedObject(StatementKind.RULE, rule.table().schema(), rule.table().name(), rule.name().name(), List.of(), statement, List.of());
+    }
+
+    /** The statement that sets when a trigger or rule fires, after another one, or the empty string for the default. */
+    private static String firingState(ObjectName table, String kind, ObjectName name, Trigger.FiringState state)
+    {
+        String change = switch (state) {
+            case ENABLED -> null;
+            case DISABLED -> "DISABLE";
+            case REPLICA -> "ENABLE REPLICA";
+            case ALWAYS -> "ENABLE ALWAYS";
+        };
+        return change == null ? "" : ";\nALTER TABLE " + table.sql() + " " + change + " " + kind + " " + name.quotedName();
+    }
+
     private static String placeholder(Routine routine)
     {
         // A function in SQL can have a parameter and a result column of one name, one in PL/pgSQL cannot.
@@ -581,24 +768,57 @@ public final class PostgresRenderer
         return code.substring(0, code.length() - sqlBody.length()) + PostgresBodyQuote.quote(sqlBody);
     }
 
+    /**
+     * What a column of a table states beyond its name and type.
+     *
+     * @param table the table's name, which the name the database chooses for a {@code NOT NULL} constraint starts with, or null for no table
+     * @param sequenceOptions whether an identity column states its sequence, see {@link RenderOptions#sequenceOptions()}
+     * @param notNullConstraints whether a {@code NOT NULL} constraint states its name, see {@link RenderOptions#notNullConstraints()}
+     */
+    private record ColumnStyle(@Nullable String table, boolean sequenceOptions, boolean notNullConstraints)
+    {
+
+        /** As a composite type's attribute, or as a column of a table that the file holds only for its rows. */
+        static final ColumnStyle PLAIN = new ColumnStyle(null, false, false);
+    }
+
     /** A column of a table or an attribute of a composite type, as a line of its statement. */
-    private static String item(Column column)
+    private static String item(Column column, ColumnStyle style)
     {
         StringBuilder item = new StringBuilder(column.name().sql()).append(' ').append(column.type().sql());
         if (column.collation() != null) {
             item.append(" COLLATE ").append(column.collation());
         }
+        return item.append(columnConstraints(column, style)).toString();
+    }
+
+    /** What follows a column's name, type and collation: its identity, generation, {@code NOT NULL} and default. */
+    private static String columnConstraints(Column column, ColumnStyle style)
+    {
+        StringBuilder item = new StringBuilder();
         switch (column.identity()) {
             case ALWAYS -> item.append(" GENERATED ALWAYS AS IDENTITY");
             case BY_DEFAULT -> item.append(" GENERATED BY DEFAULT AS IDENTITY");
             case NONE -> {
             }
         }
+        Column.IdentitySequence sequence = column.identitySequence();
+        if (column.identity() != Column.Identity.NONE && style.sequenceOptions() && sequence != null) {
+            item.append(" (SEQUENCE NAME ").append(sequence.name().sql()).append(" START WITH ").append(sequence.start()).append(" INCREMENT BY ").append(sequence.increment())
+                .append(" MINVALUE ").append(sequence.minValue()).append(" MAXVALUE ").append(sequence.maxValue()).append(" CACHE ").append(sequence.cache())
+                .append(sequence.cycle() ? " CYCLE)" : " NO CYCLE)");
+        }
         if (column.generation() != Column.Generation.NONE) {
             item.append(" GENERATED ALWAYS AS (").append(column.generationExpression()).append(") ").append(column.generation() == Column.Generation.VIRTUAL ? "VIRTUAL" : "STORED");
         }
         if (column.notNull()) {
-            item.append(" NOT NULL");
+            Column.NotNullConstraint constraint = column.notNullConstraint();
+            if (style.notNullConstraints() && constraint != null
+                && (constraint.noInherit() || !constraint.name().name().equals(style.table() + "_" + column.name().name() + "_not_null"))) {
+                item.append(" CONSTRAINT ").append(constraint.name().sql()).append(" NOT NULL").append(constraint.noInherit() ? " NO INHERIT" : "");
+            } else {
+                item.append(" NOT NULL");
+            }
         }
         if (column.defaultValue() != null) {
             // Last, so a reader does not have to parse the expression to find its end.

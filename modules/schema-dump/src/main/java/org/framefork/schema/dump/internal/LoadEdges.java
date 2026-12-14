@@ -12,6 +12,8 @@ import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.Reference;
 import org.framefork.schema.dump.Routine;
+import org.framefork.schema.dump.Rule;
+import org.framefork.schema.dump.Trigger;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -100,13 +102,15 @@ public final class LoadEdges
     /**
      * What a reference points to. On PostgreSQL, overloaded routines share a name, so a routine is also told apart by its
      * {@link Routine#argumentTypes()}. MySQL has no overloads: there, as for every other kind, the kind and name decide, and the argument types of a
-     * reference do not count.
+     * reference do not count. A trigger's or rule's name is unique only on its table, so its key holds the table too; a {@link Reference} cannot name
+     * one.
      *
      * @param kind the object's kind
      * @param name the object's name
+     * @param table the table of a trigger or rule, otherwise null
      * @param argumentTypes the argument types of a PostgreSQL routine, otherwise empty
      */
-    public record Key(ObjectKind kind, ObjectName name, List<DataType> argumentTypes)
+    public record Key(ObjectKind kind, ObjectName name, @Nullable ObjectName table, List<DataType> argumentTypes)
     {
 
         public Key
@@ -116,12 +120,17 @@ public final class LoadEdges
 
         public static Key of(Dialect dialect, DatabaseObject object)
         {
-            return new Key(object.kind(), object.name(), object instanceof Routine routine && overloads(dialect, object.kind()) ? routine.argumentTypes() : List.of());
+            ObjectName table = switch (object) {
+                case Trigger trigger -> trigger.table();
+                case Rule rule -> rule.table();
+                default -> null;
+            };
+            return new Key(object.kind(), object.name(), table, object instanceof Routine routine && overloads(dialect, object.kind()) ? routine.argumentTypes() : List.of());
         }
 
         public static Key of(Dialect dialect, Reference reference)
         {
-            return new Key(reference.kind(), reference.name(), overloads(dialect, reference.kind()) ? reference.argumentTypes() : List.of());
+            return new Key(reference.kind(), reference.name(), null, overloads(dialect, reference.kind()) ? reference.argumentTypes() : List.of());
         }
 
         private static boolean overloads(Dialect dialect, ObjectKind kind)

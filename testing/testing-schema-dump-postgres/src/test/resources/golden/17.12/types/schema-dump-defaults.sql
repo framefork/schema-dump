@@ -199,10 +199,8 @@ CREATE TABLE app.states (
   hidden elsewhere.state
 );
 
-CREATE TABLE app.typed (
-  street text NOT NULL,
-  state app.state,
-  amount app.amount,
+CREATE TABLE app.typed OF app.address (
+  street WITH OPTIONS NOT NULL,
   CONSTRAINT typed_pkey PRIMARY KEY (street)
 );
 

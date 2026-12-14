@@ -364,7 +364,7 @@ CREATE FUNCTION app.poly(a anyelement, b anyarray) RETURNS anyelement
  LANGUAGE sql
 AS $function$SELECT a$function$;
 
-CREATE AGGREGATE app.ranked(VARIADIC "any") (SFUNC = pg_catalog.ordered_set_transition_multi, STYPE = internal, FINALFUNC = pg_catalog.rank_final);
+CREATE AGGREGATE app.ranked(VARIADIC "any" ORDER BY VARIADIC "any") (SFUNC = pg_catalog.ordered_set_transition_multi, STYPE = internal, FINALFUNC = pg_catalog.rank_final, FINALFUNC_EXTRA, HYPOTHETICAL);
 
 CREATE FUNCTION app.records(OUT a integer, OUT b text) RETURNS SETOF record
  LANGUAGE sql
