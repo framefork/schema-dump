@@ -48,6 +48,7 @@ public final class RenderOptions
     private final boolean rowLevelSecurity;
     private final boolean sequenceValues;
     private final boolean storedSqlModes;
+    private final boolean databaseStatements;
 
     private RenderOptions(Builder builder)
     {
@@ -80,6 +81,7 @@ public final class RenderOptions
         this.rowLevelSecurity = builder.rowLevelSecurity;
         this.sequenceValues = builder.sequenceValues;
         this.storedSqlModes = builder.storedSqlModes;
+        this.databaseStatements = builder.databaseStatements;
     }
 
     /**
@@ -137,8 +139,8 @@ public final class RenderOptions
     }
 
     /**
-     * What the file does with the dependency objects, see {@link DependencyRenderMode}. {@link DependencyRenderMode#RENDER} by default. A MySQL model holds no
-     * dependencies between objects, so on MySQL every mode gives the same file.
+     * What the file does with the dependency objects, see {@link DependencyRenderMode}. {@link DependencyRenderMode#RENDER} by default. On MySQL, only the
+     * views of the view mode {@link CodeMode#FULL} have them.
      */
     public DependencyRenderMode dependencies()
     {
@@ -187,6 +189,16 @@ public final class RenderOptions
     }
 
     /**
+     * Whether a MySQL file creates the schemas of its objects, with {@code CREATE DATABASE IF NOT EXISTS} and their default character set and collation,
+     * then sets them on a database that exists with {@code ALTER DATABASE}; and puts a {@code USE} of its schema before each view, routine, trigger and
+     * event, as a view's select and a routine's body name the functions and tables of their own schema without it. On by default.
+     */
+    public boolean databaseStatements()
+    {
+        return databaseStatements;
+    }
+
+    /**
      * The message that calling a MySQL procedure fails with when the file holds only its signature, see
      * {@link org.framefork.schema.dump.format.MySqlRoutinePlaceholder#procedure(String)}. {@value #DEFAULT_MYSQL_PROCEDURE_PLACEHOLDER_MESSAGE} by default.
      */
@@ -207,7 +219,7 @@ public final class RenderOptions
 
     /**
      * Whether a PostgreSQL view states its options, such as {@code security_barrier} or a materialized view's storage parameters, and, with the
-     * view mode {@link CodeMode#FULL}, its {@code WITH CHECK OPTION}. On by default. It does not change a MySQL file.
+     * view mode {@link CodeMode#FULL}, a PostgreSQL or MySQL view its {@code WITH CHECK OPTION}. On by default.
      */
     public boolean viewOptions()
     {
@@ -258,9 +270,11 @@ public final class RenderOptions
     }
 
     /**
-     * Whether a PostgreSQL file starts with the session settings it loads with: {@code check_function_bodies} off, so a function body may use what
+     * Whether a file starts with the session settings it loads with. On PostgreSQL: {@code check_function_bodies} off, so a function body may use what
      * comes later in the file, {@code client_min_messages} at {@code warning}, and the {@code search_path} of the session that loaded the model, which its
-     * expressions assume. On by default.
+     * expressions assume. On MySQL: {@code SET NAMES utf8mb4}, the foreign key checks off, so a table may reference one that comes later, and the SQL mode
+     * {@code NO_AUTO_VALUE_ON_ZERO} alone, which accepts the zero dates of a lax one; each view is created in the session's own SQL mode, in which MySQL
+     * derives whether a column of a view may be null, and the file ends with the foreign key checks on and the session's own SQL mode. On by default.
      */
     public boolean sessionPreamble()
     {
@@ -361,7 +375,7 @@ public final class RenderOptions
             + foreignServerOptions + ", extensionVersions=" + extensionVersions + ", sessionPreamble=" + sessionPreamble + ", separateConstraints=" + separateConstraints
             + ", inheritedColumns=" + inheritedColumns + ", foreignTableOptions=" + foreignTableOptions + ", systemObjects=" + systemObjects + ", owners=" + owners
             + ", grants=" + grants + ", rowLevelSecurity=" + rowLevelSecurity + ", sequenceValues=" + sequenceValues
-            + ", storedSqlModes=" + storedSqlModes + "]";
+            + ", storedSqlModes=" + storedSqlModes + ", databaseStatements=" + databaseStatements + "]";
     }
 
     /** Builds {@link RenderOptions}. */
@@ -397,6 +411,7 @@ public final class RenderOptions
         private boolean rowLevelSecurity;
         private boolean sequenceValues;
         private boolean storedSqlModes = true;
+        private boolean databaseStatements = true;
 
         private Builder()
         {
@@ -494,6 +509,12 @@ public final class RenderOptions
         public Builder storedSqlModes(boolean storedSqlModes)
         {
             this.storedSqlModes = storedSqlModes;
+            return this;
+        }
+
+        public Builder databaseStatements(boolean databaseStatements)
+        {
+            this.databaseStatements = databaseStatements;
             return this;
         }
 

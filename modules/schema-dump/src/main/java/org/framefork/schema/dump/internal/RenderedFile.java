@@ -88,6 +88,17 @@ public final class RenderedFile
      */
     public static String join(Collection<RenderedObject> objects, RenderOrder order, List<String> preamble)
     {
+        return join(objects, order, preamble, List.of());
+    }
+
+    /**
+     * The file's content, as {@link #join(Collection, RenderOrder, List)}, with a block of session statements at its end too, after a blank line, such as
+     * MySQL's {@code SET FOREIGN_KEY_CHECKS = 1}.
+     *
+     * @param postamble the statements at the end, without their terminating {@code ;}
+     */
+    public static String join(Collection<RenderedObject> objects, RenderOrder order, List<String> preamble, List<String> postamble)
+    {
         List<RenderedObject> sorted = sorted(objects, order);
         List<String> parts = new ArrayList<>(sorted.size());
         for (RenderedObject object : sorted) {
@@ -102,7 +113,8 @@ public final class RenderedFile
             return "";
         }
         String head = preamble.stream().map(statement -> statement + TERMINATOR + "\n").collect(Collectors.joining());
-        return (head.isEmpty() ? "" : head + "\n") + String.join(SEPARATOR, parts) + "\n";
+        String tail = postamble.stream().map(statement -> statement + TERMINATOR + "\n").collect(Collectors.joining());
+        return (head.isEmpty() ? "" : head + "\n") + String.join(SEPARATOR, parts) + "\n" + (tail.isEmpty() ? "" : "\n" + tail);
     }
 
     /**

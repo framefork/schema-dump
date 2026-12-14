@@ -155,7 +155,8 @@ class MySqlRendererTest
             null, 0, null, null, null, null, null, null, false, List.of(), "SQL", null);
         SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(schema("app", "utf8mb4_0900_ai_ci"), view, procedure, function, table));
 
-        assertThat(MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).columnAnnotations(true).stripTableOptions(true).build()))
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).columnAnnotations(true).stripTableOptions(true)
+            .sessionPreamble(false).databaseStatements(false).build()))
             .isEqualTo("""
                 CREATE TABLE `app`.`orders` (
                   `id` int NOT NULL AUTO_INCREMENT
@@ -215,10 +216,22 @@ class MySqlRendererTest
             false, List.of(), "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `totals` AS select `t`.`id` AS `id` from `t`", "root@%");
         SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
-        assertThat(MySqlRenderer.render(model, RenderOptions.builder().definer(DefinerMode.STRIP).build()))
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().definer(DefinerMode.STRIP).sessionPreamble(false).databaseStatements(false).build()))
             .isEqualTo("CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;\n");
-        assertThat(MySqlRenderer.render(model, RenderOptions.defaults()))
-            .isEqualTo("CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;\n");
+        assertThat(MySqlRenderer.render(model, RenderOptions.defaults())).isEqualTo("""
+            SET NAMES utf8mb4;
+            SET FOREIGN_KEY_CHECKS = 0;
+            SET @session_sql_mode = @@SESSION.sql_mode;
+            SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+
+            USE `app`;
+            SET SESSION sql_mode = @session_sql_mode;
+            CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;
+            SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+
+            SET FOREIGN_KEY_CHECKS = 1;
+            SET SESSION sql_mode = @session_sql_mode;
+            """);
     }
 
     @Test

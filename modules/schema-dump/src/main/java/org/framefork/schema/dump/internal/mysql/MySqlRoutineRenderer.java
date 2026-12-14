@@ -61,8 +61,13 @@ final class MySqlRoutineRenderer
      */
     static RenderedObject render(Routine routine, RenderOptions options, @Nullable String defaultCollation)
     {
+        return render(routine, options, defaultCollation, options.routines());
+    }
+
+    /** As {@link #render(Routine, RenderOptions, String)}, in the mode, which the renderer may choose for a dependency object. */
+    static RenderedObject render(Routine routine, RenderOptions options, @Nullable String defaultCollation, CodeMode mode)
+    {
         boolean function = routine.type() == Routine.Type.FUNCTION;
-        CodeMode mode = options.routines();
         String sqlMode = Objects.requireNonNullElse(routine.sqlMode(), "");
         // The header is read in the routine's SQL mode when the file sets it, its comment and the values of its enum and set types too.
         boolean backslashEscapes = !(mode == CodeMode.FULL && options.storedSqlModes()) || backslashEscapes(sqlMode);

@@ -5,16 +5,22 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.DatabaseObject;
+import org.framefork.schema.dump.DependencyLoadMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.Identifier;
@@ -29,6 +35,7 @@ import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.framefork.schema.dump.View;
+import org.framefork.schema.dump.internal.LoadEdges;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -44,9 +51,13 @@ import org.jspecify.annotations.Nullable;
  * definition; without the global privilege {@code SHOW_ROUTINE}, it holds a routine without its definition, or fails as
  * {@link LoadOptions#unreadableDefinitions()} says. Without the {@code TRIGGER} privilege on a table, MySQL shows none of
  * its triggers, and without the {@code EVENT} privilege on a schema, none of its events: the loader logs a warning through {@link System.Logger} when it
- * cannot confirm them on the schema, and leaves out what MySQL does not show. A trigger points to its table, which is the only edge of a MySQL model and
- * never makes an object a dependency, so {@link LoadOptions#dependencies()} changes nothing. It uses {@code java.sql} only; the caller brings the JDBC
- * driver.
+ * cannot confirm them on the schema, and leaves out what MySQL does not show.
+ *
+ * <p>A view points to the tables and views its select reads and to the functions of its own schema it calls, a table to the tables its foreign keys
+ * reference, and a trigger to its table. MySQL shows a user the tables and views of a view's select only in the schemas the user may read, so the edges of
+ * a view to other schemas are missing for a user without the global {@code SELECT} privilege; the loader warns when it cannot confirm it. With
+ * {@link LoadOptions#dependencies()} {@link DependencyLoadMode#LOAD}, the loader also reads what a view needs, as dependencies, with the schemas they are
+ * in. It uses {@code java.sql} only; the caller brings the JDBC driver.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaLoader} is the API.
  */
@@ -60,6 +71,9 @@ public final class MySqlLoader
     private static final int DATABASE_ACCESS_DENIED = 1044;
 
     private static final System.Logger LOGGER = System.getLogger(MySqlLoader.class.getName());
+
+    /** The edges that a file follows to the objects it needs: a view's to what its select reads and calls. A foreign key loads without its table. */
+    static final Set<Reference.Reason> DEPENDENCY_REASONS = EnumSet.of(Reference.Reason.VIEW_USAGE, Reference.Reason.ROUTINE_USAGE);
 
     private MySqlLoader()
     {
@@ -77,11 +91,12 @@ public final class MySqlLoader
             if (loaded != null) {
                 objects.add(loaded);
             }
+            Selector selects = (name, kind) -> options.selects(schema, name) && kinds.contains(kind);
             if (kinds.contains(ObjectKind.TABLE) || kinds.contains(ObjectKind.VIEW)) {
-                objects.addAll(relations(connection, schema, options));
+                objects.addAll(relations(connection, schema, selects, false));
             }
             if (withRoutines) {
-                objects.addAll(routines(connection, schema, options));
+                objects.addAll(routines(connection, schema, selects, false));
             }
             if (kinds.contains(ObjectKind.TRIGGER)) {
                 objects.addAll(triggers(connection, schema, options));
@@ -90,10 +105,70 @@ public final class MySqlLoader
                 objects.addAll(events(connection, schema, options));
             }
         }
+        if (options.dependencies() == DependencyLoadMode.LOAD) {
+            if (objects.stream().anyMatch(object -> object instanceof View view && view.definition() != null)) {
+                warnUnlessPrivileged(connection, null, "SELECT", "the tables and views of other schemas that a view's select reads, so the model may lack the objects that"
+                    + " the views need from them");
+            }
+            objects.addAll(dependencies(connection, objects));
+        }
         if (options.unreadableDefinitions() == UnreadableDefinitionMode.FAIL) {
-            failOnUnreadableDefinitions(objects);
+            failOnUnreadableDefinitions(objects.stream().filter(object -> !object.dependency()).toList());
         }
         return new SchemaModel(Dialect.MYSQL, schemas, objects);
+    }
+
+    /** Which objects of a schema to load, by name and kind. */
+    @FunctionalInterface
+    private interface Selector
+    {
+        boolean test(String name, ObjectKind kind);
+    }
+
+    /**
+     * The objects that the loaded ones need along the edges that a file must follow, {@link #DEPENDENCY_REASONS}, and that are not loaded yet, each marked
+     * as a dependency, with the schemas they are in; then the ones those need, and so on. An object that the user may not see is left out, with a warning,
+     * and the reference to it stays.
+     */
+    private static List<DatabaseObject> dependencies(Connection connection, List<DatabaseObject> loaded) throws SQLException
+    {
+        Set<LoadEdges.Key> known = new HashSet<>();
+        Set<String> schemas = new HashSet<>();
+        for (DatabaseObject object : loaded) {
+            known.add(LoadEdges.Key.of(Dialect.MYSQL, object));
+            if (object instanceof Schema schema) {
+                schemas.add(schema.name().name());
+            }
+        }
+        List<DatabaseObject> result = new ArrayList<>();
+        Deque<DatabaseObject> found = new ArrayDeque<>(loaded);
+        while (!found.isEmpty()) {
+            for (Reference reference : found.remove().dependsOn()) {
+                LoadEdges.Key key = LoadEdges.Key.of(Dialect.MYSQL, reference);
+                if (!DEPENDENCY_REASONS.contains(reference.reason()) || !known.add(key)) {
+                    continue;
+                }
+                String schema = reference.name().schema();
+                String name = reference.name().name();
+                Selector only = (candidate, kind) -> candidate.equals(name) && kind == reference.kind();
+                List<DatabaseObject> objects = new ArrayList<>(reference.kind() == ObjectKind.FUNCTION || reference.kind() == ObjectKind.PROCEDURE
+                    ? routines(connection, schema, only, true) : relations(connection, schema, only, true));
+                if (objects.isEmpty()) {
+                    LOGGER.log(System.Logger.Level.WARNING, "MySQL does not show this user the " + reference.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ') + " "
+                        + reference.name() + ", which a loaded object needs, so the model leaves it out");
+                    continue;
+                }
+                if (schemas.add(schema)) {
+                    Schema dependency = schema(connection, schema, true);
+                    if (dependency != null) {
+                        result.add(dependency);
+                    }
+                }
+                result.addAll(objects);
+                found.addAll(objects);
+            }
+        }
+        return result;
     }
 
     /** @throws SQLException when the user may not read the definition of an object, naming each with the privilege it lacks */
@@ -124,20 +199,24 @@ public final class MySqlLoader
 
     private static @Nullable Schema schema(Connection connection, String schema, boolean dependency) throws SQLException
     {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?")) {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT DEFAULT_COLLATION_NAME, DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?")) {
             statement.setString(1, schema);
             try (ResultSet rs = statement.executeQuery()) {
                 if (!rs.next()) {
                     return null;
                 }
                 String quoted = MySqlQuoting.quoteIdentifier(schema);
-                return new Schema(new ObjectName(schema, schema, quoted, quoted), null, rs.getString(1), dependency, List.of());
+                return new Schema(new ObjectName(schema, schema, quoted, quoted), null, rs.getString(1), dependency, List.of(), null, rs.getString(2));
             }
         }
     }
 
-    /** The tables and views of the schema that the options select. */
-    private static List<DatabaseObject> relations(Connection connection, String schema, LoadOptions options) throws SQLException
+    /**
+     * The tables and views of the schema that the selector accepts, with their edges.
+     *
+     * @param dependency whether they are dependencies, see {@link DatabaseObject#dependency()}
+     */
+    private static List<DatabaseObject> relations(Connection connection, String schema, Selector selects, boolean dependency) throws SQLException
     {
         List<RelationRow> rows = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(
@@ -147,17 +226,37 @@ public final class MySqlLoader
                 while (rs.next()) {
                     String name = requireValue(rs.getString(1), "TABLE_NAME");
                     boolean view = "VIEW".equals(rs.getString(2));
-                    if (options.selects(schema, name) && options.kinds().contains(view ? ObjectKind.VIEW : ObjectKind.TABLE)) {
+                    if (selects.test(name, view ? ObjectKind.VIEW : ObjectKind.TABLE)) {
                         String createOptions = Objects.requireNonNullElse(rs.getString(4), "");
                         rows.add(new RelationRow(name(schema, name), view, emptyToNull(rs.getString(3)), List.of(createOptions.split(" ")).contains("partitioned")));
                     }
                 }
             }
         }
-        Map<String, ViewRow> views = rows.stream().anyMatch(RelationRow::view) ? views(connection, schema) : Map.of();
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        boolean withViews = rows.stream().anyMatch(RelationRow::view);
+        Map<String, ViewRow> views = withViews ? views(connection, schema) : Map.of();
+        Map<String, List<Reference>> edges = withViews ? viewEdges(connection, schema) : new HashMap<>();
+        foreignKeys(connection, schema).forEach((table, references) -> edges.merge(table, references, (first, second) -> Stream.concat(first.stream(), second.stream()).toList()));
         List<DatabaseObject> result = new ArrayList<>();
         for (RelationRow row : rows) {
-            result.add(row.view() ? view(connection, row.name(), views.get(row.name().name())) : table(row.name(), row.comment(), row.partitioned(), showCreate(connection, "TABLE", row.name())));
+            List<Reference> dependsOn = edges.getOrDefault(row.name().name(), List.of());
+            if (row.view()) {
+                result.add(view(connection, row.name(), views.get(row.name().name()), dependency, dependsOn));
+                continue;
+            }
+            String showCreate;
+            try {
+                showCreate = showCreate(connection, "TABLE", row.name());
+            } catch (SQLException e) {
+                if (!dependency || e.getErrorCode() != TABLE_ACCESS_DENIED) {
+                    throw e;
+                }
+                continue;
+            }
+            result.add(table(row.name(), row.comment(), row.partitioned(), showCreate, dependency, dependsOn));
         }
         return result;
     }
@@ -174,6 +273,12 @@ public final class MySqlLoader
     /** The table of its {@code SHOW CREATE TABLE} statement, with the {@code AUTO_INCREMENT} counter apart from the other options. */
     static Table table(ObjectName name, @Nullable String comment, boolean partitioned, String showCreate)
     {
+        return table(name, comment, partitioned, showCreate, false, List.of());
+    }
+
+    /** As {@link #table(ObjectName, String, boolean, String)}, maybe a dependency and with edges. */
+    private static Table table(ObjectName name, @Nullable String comment, boolean partitioned, String showCreate, boolean dependency, List<Reference> dependsOn)
+    {
         List<Table.Option> options = new ArrayList<>();
         Long autoIncrement = null;
         for (Table.Option option : MySqlTableOptions.of(showCreate)) {
@@ -185,23 +290,91 @@ public final class MySqlLoader
             }
         }
         return new Table(name, partitioned ? Table.Type.PARTITIONED : Table.Type.ORDINARY, false, false, null, null, null, List.of(), List.of(), List.of(), List.of(), comment,
-            false, List.of(), showCreate, autoIncrement, options);
+            dependency, dependsOn, showCreate, autoIncrement, options);
     }
 
     /** What {@code information_schema.VIEWS} says of a view. Its definition is empty when the connection may not see it. */
-    private record ViewRow(String definition, @Nullable String definer)
+    private record ViewRow(String definition, @Nullable String definer, View.@Nullable CheckOption checkOption)
     {
+    }
+
+    /**
+     * The edges of the schema's views, by view: to the tables and views their selects read, from {@code VIEW_TABLE_USAGE}, and to the functions they
+     * call, from {@code VIEW_ROUTINE_USAGE}, which leaves out a function of another schema. MySQL shows them only for the views whose definition the user
+     * may see. The objects of MySQL's own schemas are built in, so no edge points to them.
+     */
+    private static Map<String, List<Reference>> viewEdges(Connection connection, String schema) throws SQLException
+    {
+        Map<String, List<Reference>> result = new HashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT u.VIEW_NAME, u.TABLE_SCHEMA, u.TABLE_NAME, t.TABLE_TYPE
+            FROM information_schema.VIEW_TABLE_USAGE u
+            LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = u.TABLE_SCHEMA AND t.TABLE_NAME = u.TABLE_NAME
+            WHERE u.VIEW_SCHEMA = ? AND u.TABLE_SCHEMA NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')
+            ORDER BY u.VIEW_NAME, u.TABLE_SCHEMA, u.TABLE_NAME
+            """)) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    ObjectKind kind = "VIEW".equals(rs.getString(4)) ? ObjectKind.VIEW : ObjectKind.TABLE;
+                    result.computeIfAbsent(requireValue(rs.getString(1), "VIEW_NAME"), ignored -> new ArrayList<>()).add(new Reference(kind,
+                        name(requireValue(rs.getString(2), "TABLE_SCHEMA"), requireValue(rs.getString(3), "TABLE_NAME")), List.of(), Reference.Reason.VIEW_USAGE));
+                }
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT TABLE_NAME, SPECIFIC_SCHEMA, SPECIFIC_NAME
+            FROM information_schema.VIEW_ROUTINE_USAGE
+            WHERE TABLE_SCHEMA = ? AND SPECIFIC_SCHEMA NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')
+            ORDER BY TABLE_NAME, SPECIFIC_SCHEMA, SPECIFIC_NAME
+            """)) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    result.computeIfAbsent(requireValue(rs.getString(1), "TABLE_NAME"), ignored -> new ArrayList<>()).add(new Reference(ObjectKind.FUNCTION,
+                        name(requireValue(rs.getString(2), "SPECIFIC_SCHEMA"), requireValue(rs.getString(3), "SPECIFIC_NAME")), List.of(), Reference.Reason.ROUTINE_USAGE));
+                }
+            }
+        }
+        return result;
+    }
+
+    /** The edges of the schema's tables to the tables their foreign keys reference, by table, from {@code REFERENTIAL_CONSTRAINTS}. */
+    private static Map<String, List<Reference>> foreignKeys(Connection connection, String schema) throws SQLException
+    {
+        Map<String, List<Reference>> result = new HashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+            SELECT DISTINCT TABLE_NAME, UNIQUE_CONSTRAINT_SCHEMA, REFERENCED_TABLE_NAME
+            FROM information_schema.REFERENTIAL_CONSTRAINTS
+            WHERE CONSTRAINT_SCHEMA = ? AND NOT (UNIQUE_CONSTRAINT_SCHEMA = CONSTRAINT_SCHEMA AND REFERENCED_TABLE_NAME = TABLE_NAME)
+            ORDER BY TABLE_NAME, UNIQUE_CONSTRAINT_SCHEMA, REFERENCED_TABLE_NAME
+            """)) {
+            statement.setString(1, schema);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    result.computeIfAbsent(requireValue(rs.getString(1), "TABLE_NAME"), ignored -> new ArrayList<>()).add(new Reference(ObjectKind.TABLE,
+                        name(requireValue(rs.getString(2), "UNIQUE_CONSTRAINT_SCHEMA"), requireValue(rs.getString(3), "REFERENCED_TABLE_NAME")), List.of(),
+                        Reference.Reason.FOREIGN_KEY));
+                }
+            }
+        }
+        return result;
     }
 
     /** The views of the schema, by name. */
     private static Map<String, ViewRow> views(Connection connection, String schema) throws SQLException
     {
         Map<String, ViewRow> result = new HashMap<>();
-        try (PreparedStatement statement = connection.prepareStatement("SELECT TABLE_NAME, VIEW_DEFINITION, DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ?")) {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT TABLE_NAME, VIEW_DEFINITION, DEFINER, CHECK_OPTION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ?")) {
             statement.setString(1, schema);
             try (ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
-                    result.put(requireValue(rs.getString(1), "TABLE_NAME"), new ViewRow(Objects.requireNonNullElse(rs.getString(2), ""), rs.getString(3)));
+                    View.CheckOption checkOption = switch (Objects.requireNonNullElse(rs.getString(4), "NONE")) {
+                        case "LOCAL" -> View.CheckOption.LOCAL;
+                        case "CASCADED" -> View.CheckOption.CASCADED;
+                        default -> null;
+                    };
+                    result.put(requireValue(rs.getString(1), "TABLE_NAME"), new ViewRow(Objects.requireNonNullElse(rs.getString(2), ""), rs.getString(3), checkOption));
                 }
             }
         }
@@ -209,7 +382,7 @@ public final class MySqlLoader
     }
 
     /** A view, without its definition when the connection may not see it. MySQL then shows an empty one, and refuses {@code SHOW CREATE VIEW}. */
-    private static View view(Connection connection, ObjectName name, @Nullable ViewRow row) throws SQLException
+    private static View view(Connection connection, ObjectName name, @Nullable ViewRow row, boolean dependency, List<Reference> dependsOn) throws SQLException
     {
         String definition = row == null || row.definition().isEmpty() ? null : row.definition();
         String showCreate = null;
@@ -223,7 +396,8 @@ public final class MySqlLoader
                 definition = null;
             }
         }
-        return new View(name, false, viewColumns(connection, name), definition, List.of(), null, false, List.of(), showCreate, row == null ? null : row.definer());
+        return new View(name, false, viewColumns(connection, name), definition, List.of(), null, dependency, dependsOn, showCreate, row == null ? null : row.definer(), List.of(),
+            row == null ? null : row.checkOption());
     }
 
     /** The columns of the view, in its column order, with the types MySQL derived for them. Empty when MySQL cannot resolve the view's select. */
@@ -247,8 +421,12 @@ public final class MySqlLoader
         return columns;
     }
 
-    /** The functions and procedures of the schema that the options select. */
-    private static List<Routine> routines(Connection connection, String schema, LoadOptions options) throws SQLException
+    /**
+     * The functions and procedures of the schema that the selector accepts.
+     *
+     * @param dependency whether they are dependencies, see {@link DatabaseObject#dependency()}
+     */
+    private static List<Routine> routines(Connection connection, String schema, Selector selects, boolean dependency) throws SQLException
     {
         List<RoutineRow> rows = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(
@@ -259,7 +437,7 @@ public final class MySqlLoader
                 while (rs.next()) {
                     String name = requireValue(rs.getString(1), "ROUTINE_NAME");
                     boolean function = "FUNCTION".equals(rs.getString(2));
-                    if (!options.selects(schema, name) || !options.kinds().contains(function ? ObjectKind.FUNCTION : ObjectKind.PROCEDURE)) {
+                    if (!selects.test(name, function ? ObjectKind.FUNCTION : ObjectKind.PROCEDURE)) {
                         continue;
                     }
                     DataType returnType = function ? dataType(requireValue(rs.getString(3), "DTD_IDENTIFIER"), requireValue(rs.getString(4), "DATA_TYPE"), rs.getString(5), rs.getString(6))
@@ -277,7 +455,7 @@ public final class MySqlLoader
         for (RoutineRow row : rows) {
             Definition definition = definition(connection, row);
             result.add(new Routine(row.name(), row.type(), parameters.getOrDefault(List.of(row.type().name(), row.name().name()), List.of()), row.returnType(), false, null, null,
-                0, null, definition.statement(), null, null, null, row.comment(), false, List.of(), row.language(), definition.statement() == null ? null : definition.sqlMode(), null,
+                0, null, definition.statement(), null, null, null, row.comment(), dependency, List.of(), row.language(), definition.statement() == null ? null : definition.sqlMode(), null,
                 row.definer()));
         }
         return result;
@@ -434,8 +612,10 @@ public final class MySqlLoader
      * Logs a warning when {@code information_schema} cannot confirm that the user has the privilege on the whole schema, at the global or the schema
      * level, without which MySQL silently shows the user fewer of the schema's objects. A privilege that only a role gives, or a grant on a pattern of
      * schemas, cannot be confirmed so.
+     *
+     * @param schema the schema, or null for the global privilege alone
      */
-    private static void warnUnlessPrivileged(Connection connection, String schema, String privilege, String what) throws SQLException
+    private static void warnUnlessPrivileged(Connection connection, @Nullable String schema, String privilege, String what) throws SQLException
     {
         try (PreparedStatement statement = connection.prepareStatement("""
             SELECT COUNT(*) FROM (
@@ -447,12 +627,18 @@ public final class MySqlLoader
                 + " '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''') AS grantee) me"))) {
             statement.setString(1, privilege);
             statement.setString(2, privilege);
+            // No schema matches a null one, so only the global privilege counts.
             statement.setString(3, schema);
             try (ResultSet rs = statement.executeQuery()) {
                 if (rs.next() && rs.getLong(1) > 0) {
                     return;
                 }
             }
+        }
+        if (schema == null) {
+            LOGGER.log(System.Logger.Level.WARNING, "Cannot confirm that this user has the global " + privilege + " privilege, without which MySQL does not show it " + what
+                + ". Grant the user the privilege on every schema");
+            return;
         }
         LOGGER.log(System.Logger.Level.WARNING, "Cannot confirm that this user has the " + privilege + " privilege on the schema " + schema + ", without which MySQL"
             + " does not show it " + what + ", so the model may lack some of them. Grant the user the privilege on the schema");

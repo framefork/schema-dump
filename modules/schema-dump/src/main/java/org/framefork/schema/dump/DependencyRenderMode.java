@@ -5,7 +5,8 @@ package org.framefork.schema.dump;
  * the file does not hold as selected ones. They are the objects the model marks as {@link DatabaseObject#dependency()}, and the selected ones that the
  * options leave out, such as the views a rendered function returns the rows of, when the view mode is {@link CodeMode#NONE}.
  *
- * <p>A MySQL model holds no dependencies between objects, so on MySQL every mode gives the same file.
+ * <p>A MySQL file holds a dependency object as the database prints it, as a selected one, and needs them only for the views of the view mode
+ * {@link CodeMode#FULL}.
  */
 public enum DependencyRenderMode
 {

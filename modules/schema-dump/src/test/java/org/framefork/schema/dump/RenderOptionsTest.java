@@ -25,7 +25,8 @@ class RenderOptionsTest
         assertThat(options.definer()).isEqualTo(DefinerMode.KEEP);
         assertThat(options.mysqlProcedurePlaceholderMessage()).isEqualTo("body not dumped");
         assertThat(List.of(options.fullAggregates(), options.viewOptions(), options.sequenceOptions(), options.typedTables(), options.notNullConstraints())).containsOnly(true);
-        assertThat(List.of(options.sessionPreamble(), options.separateConstraints(), options.foreignTableOptions(), options.storedSqlModes())).containsOnly(true);
+        assertThat(List.of(options.sessionPreamble(), options.separateConstraints(), options.foreignTableOptions(), options.storedSqlModes(),
+            options.databaseStatements())).containsOnly(true);
         assertThat(options.definerAccount()).isNull();
         assertThat(List.of(options.foreignServerOptions(), options.extensionVersions(), options.inheritedColumns(), options.systemObjects(), options.owners(), options.grants(),
             options.rowLevelSecurity(), options.sequenceValues())).containsOnly(false);
@@ -34,7 +35,7 @@ class RenderOptionsTest
             + " stripTableOptions=false, definer=KEEP, mysqlProcedurePlaceholderMessage=body not dumped, fullAggregates=true, viewOptions=true, sequenceOptions=true,"
             + " typedTables=true, notNullConstraints=true, foreignServerOptions=false, extensionVersions=false, sessionPreamble=true, separateConstraints=true,"
             + " inheritedColumns=false, foreignTableOptions=true, systemObjects=false, owners=false, grants=false, rowLevelSecurity=false, sequenceValues=false,"
-            + " storedSqlModes=true]");
+            + " storedSqlModes=true, databaseStatements=true]");
     }
 
     @Test

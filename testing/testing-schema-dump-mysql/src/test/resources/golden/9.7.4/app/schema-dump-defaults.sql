@@ -1,3 +1,14 @@
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+SET @session_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+
+CREATE DATABASE IF NOT EXISTS `app` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+ALTER DATABASE `app` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+
+CREATE DATABASE IF NOT EXISTS `app_reporting` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+ALTER DATABASE `app_reporting` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+
 CREATE TABLE `app`.`customers` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `email` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'the login',
@@ -136,6 +147,7 @@ CREATE TABLE `app_reporting`.`notes` (
   PRIMARY KEY (`my_row_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf16;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -148,6 +160,7 @@ RETURN concat('#', `order`)
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -161,6 +174,7 @@ RETURN rate * days
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -171,6 +185,7 @@ RETURN TRUE
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -182,6 +197,7 @@ RETURN 'c'
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -192,6 +208,7 @@ RETURN 1
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -202,6 +219,7 @@ RETURN NULL
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -215,6 +233,7 @@ RETURN a
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -225,6 +244,7 @@ RETURN NULL
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -235,6 +255,7 @@ RETURN '{}'
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -245,6 +266,7 @@ BEGIN RETURN (SELECT count(*) FROM `app`.`order_items`); END
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app_reporting`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -257,6 +279,7 @@ RETURN day
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app_reporting`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -267,6 +290,7 @@ RETURN 1
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -335,6 +359,7 @@ SELECT 1
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ANSI_QUOTES,NO_BACKSLASH_ESCAPES';
 DELIMITER ;;
@@ -347,6 +372,7 @@ SELECT "x\", '\'
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -359,6 +385,7 @@ SELECT a
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER $3$
@@ -387,6 +414,7 @@ $3$
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -401,6 +429,7 @@ SELECT 1
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -414,6 +443,7 @@ SELECT a
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app_reporting`;
 SET @saved_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 DELIMITER ;;
@@ -425,42 +455,105 @@ SELECT day
 DELIMITER ;
 SET SESSION sql_mode = @saved_sql_mode;
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`active_orders` AS select `app`.`orders`.`id` AS `id`,`app`.`orders`.`status` AS `status`,`app`.`orders`.`express` AS `express`,`app`.`orders`.`note` AS `note` from `app`.`orders`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`big_orders` AS with recursive `steps` (`n`) as (select 1 AS `1` union all select (`steps`.`n` + 1) AS ```n`` + 1` from `steps` where (`steps`.`n` < 3)), `big` as (select `app`.`orders`.`id` AS `id` from `app`.`orders` where (`app`.`orders`.`note` <> ')')) select `big`.`id` AS `id`,`steps`.`n` AS `n` from (`big` join `steps`);
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`counts` AS select `app`.`orders`.`id` AS `id` from `app`.`orders` union select count(0) AS `count(0)` from `app`.`customers`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`event_marks` AS select `app`.`events`.`marks` AS `marks`,`app`.`events`.`open` AS `open` from `app`.`events`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`event_names` AS select `app`.`events`.`seq` AS `seq`,`app`.`events`.`name` AS `name`,`app`.`events`.`name_length` AS `name_length` from `app`.`events`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`first_ids` (`first`) AS (select `app`.`orders`.`id` AS `id` from `app`.`orders` limit 1) union all (select `app`.`order_items`.`id` AS `id` from `app`.`order_items` limit 1);
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`item_lines` AS select `app`.`order_items`.`id` AS `id`,`app`.`order_items`.`sku` AS `sku`,`app`.`order_items`.`total` AS `total` from `app`.`order_items`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`item_prices` (`item`,`price`) AS select `app`.`order_items`.`id` AS `id`,`app`.`order_items`.`unit_price` AS `unit_price` from `app`.`order_items`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`measures` AS select sum(`app`.`sites`.`depth`) AS `depth`,avg(`app`.`sites`.`height`) AS `height`,max(`app`.`sites`.`width`) AS `width`,ifnull(max(`app`.`sites`.`depth`),1) AS `deepest`,1e3 AS `thousand` from `app`.`sites`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`numbers` AS select 1 AS `one`,'from' AS `text` union select 2 AS `2`,'x' AS `x` limit 1;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`odd_names` AS select `app`.`events`.`name` AS `we``ird, name`,`app`.`events`.`seq` AS `AS` from `app`.`events`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`order_labels` AS select `app`.`orders`.`id` AS `id`,`app`.`Order_Label`(`app`.`orders`.`id`) AS `label`,`discount`(1.5,2) AS `discount` from `app`.`orders`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`order_totals` AS select `o`.`id` AS `order_id`,count(`i`.`id`) AS `items`,sum(`i`.`total`) AS `total`,cast(`o`.`created_at` as date) AS `ordered_on` from (`app`.`orders` `o` left join `app`.`order_items` `i` on((`i`.`order_id` = `o`.`id`))) group by `o`.`id`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`site_extremes` AS select max(`app`.`sites`.`features`) AS `features`,`app`.`sites`.`opened` AS `opened`,any_value(`app`.`sites`.`code`) AS `code`,any_value(`app`.`sites`.`photo`) AS `photo`,any_value(`app`.`sites`.`position`) AS `position`,any_value(`app`.`sites`.`area`) AS `area`,st_union(any_value(`app`.`sites`.`area`),any_value(`app`.`sites`.`areas`)) AS `areas`,any_value(`app`.`sites`.`kind`) AS `kind`,any_value(`app`.`sites`.`memo`) AS `memo`,any_value(`app`.`sites`.`essay`) AS `essay` from `app`.`sites` group by `app`.`sites`.`opened`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`site_list` AS select `app`.`sites`.`id` AS `id`,`app`.`sites`.`kind` AS `kind`,`app`.`sites`.`features` AS `features`,`app`.`sites`.`memo` AS `memo`,`app`.`sites`.`essay` AS `essay`,`app`.`sites`.`label` AS `label`,`app`.`sites`.`opened` AS `opened`,`app`.`sites`.`closed` AS `closed`,`app`.`sites`.`code` AS `code`,`app`.`sites`.`icon` AS `icon`,`app`.`sites`.`photo` AS `photo`,`app`.`sites`.`plan` AS `plan`,`app`.`sites`.`scan` AS `scan`,`app`.`sites`.`anywhere` AS `anywhere`,`app`.`sites`.`position` AS `position`,`app`.`sites`.`fence` AS `fence`,`app`.`sites`.`area` AS `area`,`app`.`sites`.`gates` AS `gates`,`app`.`sites`.`roads` AS `roads`,`app`.`sites`.`areas` AS `areas`,`app`.`sites`.`everything` AS `everything`,`app`.`sites`.`width` AS `width`,`app`.`sites`.`height` AS `height`,`app`.`sites`.`depth` AS `depth`,`app`.`sites`.`digest` AS `digest`,`app`.`sites`.`token` AS `token`,`app`.`sites`.`mark` AS `mark`,`app`.`sites`.`signature` AS `signature`,`app`.`sites`.`nothing` AS `nothing`,`app`.`sites`.`drawers` AS `drawers`,`app`.`sites`.`drawer_pairs` AS `drawer_pairs`,`app`.`sites`.`owner` AS `owner`,`app`.`sites`.`embedding` AS `embedding`,`app`.`sites`.`any_embedding` AS `any_embedding` from `app`.`sites`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`value_rows` AS values row(1,concat('a, ','b')),row(2,'c');
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app_reporting`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app_reporting`.`busy_days` AS select `app_reporting`.`daily_sales`.`day` AS `day`,`app_reporting`.`daily_sales`.`orders` AS `orders` from `app_reporting`.`daily_sales`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app_reporting`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app_reporting`.`labelled_days` AS select `day_label`(`app_reporting`.`daily_sales`.`day`) AS `label` from `app_reporting`.`daily_sales`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app_reporting`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app_reporting`.`monthly_sales` AS select extract(year_month from `app_reporting`.`daily_sales`.`day`) AS `month`,sum(`app_reporting`.`daily_sales`.`amount`) AS `amount` from `app_reporting`.`daily_sales` group by extract(year_month from `app_reporting`.`daily_sales`.`day`);
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
 
+USE `app_reporting`;
+SET SESSION sql_mode = @session_sql_mode;
 CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app_reporting`.`sales_totals` (`days`,`amount`) AS select count(0) AS `count(0)`,sum(`app_reporting`.`daily_sales`.`amount`) AS `sum(``amount``)` from `app_reporting`.`daily_sales`;
+SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+
+SET FOREIGN_KEY_CHECKS = 1;
+SET SESSION sql_mode = @session_sql_mode;

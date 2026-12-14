@@ -81,8 +81,9 @@ out `plpgsql`, the servers and wrappers that an extension creates, and the user 
 On MySQL, the kind `TRIGGER` selects the triggers of the tables that the patterns select, and the kind `EVENT` the events, which the patterns match by `schema.event`.
 
 A dependency is an object that a selected object needs, while the options do not select it. On PostgreSQL these are the tables, views and composite types whose rows a selected function returns, and
-the domains of the loaded columns and domains. A MySQL model has no dependencies between objects. With `FUNCTION` or `PROCEDURE` but without `SCHEMA` in the kinds, the MySQL loader still reads the
-schemas as dependencies, because the routines take their default collation from them.
+the domains of the loaded columns and domains. On MySQL these are the tables, views and functions that a selected view's select reads and calls, with their schemas; MySQL's
+`VIEW_ROUTINE_USAGE` does not list a function of another schema that a view calls, so the loader does not see that edge. With `FUNCTION` or `PROCEDURE` but without `SCHEMA` in the kinds,
+the MySQL loader still reads the schemas as dependencies, because the routines take their default collation from them.
 
 ### Render options
 
@@ -100,13 +101,14 @@ schemas as dependencies, because the routines take their default collation from 
 | `storedSqlModes` | on | MySQL: every routine, trigger and event is created in the SQL mode it was created with, and an event also in its time zone. See below. |
 | `mysqlProcedurePlaceholderMessage` | `body not dumped` | MySQL: the message that a procedure placeholder signals. |
 | `fullAggregates` | on | PostgreSQL: every option of `CREATE AGGREGATE`, such as `FINALFUNC_EXTRA` or `HYPOTHETICAL`. Off, only the state function and type, the final function and the initial state. |
-| `viewOptions` | on | PostgreSQL: the options of views, such as `security_barrier`, and with the view mode `FULL` their `WITH CHECK OPTION`. |
+| `viewOptions` | on | PostgreSQL: the options of views, such as `security_barrier`. PostgreSQL and MySQL: with the view mode `FULL`, the `WITH CHECK OPTION` of views. |
 | `sequenceOptions` | on | PostgreSQL: the `CACHE` of a sequence when it is not 1, and the name and options of an identity column's sequence. |
 | `typedTables` | on | PostgreSQL: a typed table as `CREATE TABLE … OF <type>`, instead of with its columns. |
 | `notNullConstraints` | on | PostgreSQL 18: the name of a `NOT NULL` constraint, when it is not the one the database would choose, and its `NO INHERIT`. |
 | `foreignServerOptions` | off | PostgreSQL: the options of a foreign server, such as its host, which differ between environments. |
 | `extensionVersions` | off | PostgreSQL: the installed version of an extension. Off, the target creates the version its server offers. |
-| `sessionPreamble` | on | PostgreSQL: the file starts with `SET check_function_bodies = off`, `SET client_min_messages = warning` and the loading session's `search_path`. |
+| `sessionPreamble` | on | The file starts with the session settings it loads with, see below. |
+| `databaseStatements` | on | MySQL: `CREATE DATABASE IF NOT EXISTS` and `ALTER DATABASE` of every schema with its defaults, and a `USE` before every view, routine, trigger and event. |
 | `separateConstraints` | on | PostgreSQL: foreign keys, `NOT VALID`, `NOT ENFORCED` and duplicate constraints, and indexes and checks on the table's rows come later. Off may not load. |
 | `inheritedColumns` | off | PostgreSQL: an inheritance child states the columns and constraints it inherits too. Off, it states what it changes on them; a partition states every column, without its identity. |
 | `foreignTableOptions` | on | PostgreSQL: the options of a foreign table, such as `table_name`. The options of its columns are not dumped. |
@@ -147,12 +149,14 @@ RenderOptions.builder()
     .columnAnnotations(true)
     .definer(DefinerMode.STRIP)
     .storedSqlModes(false)
+    .databaseStatements(false)
     .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure")
     .build();
 ```
 
 The matching load options are `unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)`, so a user without the privileges to read the code still gets the signatures, and the kinds
-`SCHEMA`, `TYPE`, `DOMAIN`, `SEQUENCE`, `TABLE`, `FUNCTION`, `PROCEDURE`, `VIEW` and `MATERIALIZED_VIEW`.
+`SCHEMA`, `TYPE`, `DOMAIN`, `SEQUENCE`, `TABLE`, `FUNCTION`, `PROCEDURE`, `VIEW` and `MATERIALIZED_VIEW`. On MySQL, jooq-schema-snapshot also loads with `dependencies(IGNORE)` and renders
+with `dependencies(DependencyRenderMode.SKIP)`, so a snapshot holds only what its options select; on PostgreSQL, it renders the dependency objects with `@not-generated`.
 
 ### Owners and privileges
 
@@ -210,6 +214,10 @@ The file holds one statement per object, qualified by its schema, with a blank l
   dumps small.
 
 Names compare by Unicode code point, so the order depends on no database collation.
+
+With `sessionPreamble`, a PostgreSQL file starts with `check_function_bodies` off, `client_min_messages` at `warning` and the `search_path` of the session that loaded the model. A
+MySQL file starts with `SET NAMES utf8mb4`, the foreign key checks off and the SQL mode `NO_AUTO_VALUE_ON_ZERO`, but creates each view in the SQL mode of the session that loads it;
+it ends with the foreign key checks on and that session's SQL mode.
 
 The annotations are comment lines above a statement. They carry what SQL cannot state, so the file stays valid SQL that any client loads. Each line is `-- @<name>`, then a space and the payload when
 the annotation has one:
@@ -273,7 +281,8 @@ complete.
   PostgreSQL 18, and the `WITH NO DATA` of a materialized view.
 - PostgreSQL: with `separateConstraints` off, a file in the `LOAD` order may not load. A foreign key does not order its table after the one it references, so a foreign key to
   a table that comes later in the file, such as one of another schema or of a cycle, fails.
-- On MySQL, the model records no edges: a foreign key to a table that comes later in name order fails unless `FOREIGN_KEY_CHECKS` is off.
+- On MySQL, a foreign key does not order its table after the one it references, so a foreign key to a table that comes later in the file fails unless `FOREIGN_KEY_CHECKS` is
+  off, as `sessionPreamble` sets it.
 - PostgreSQL prints the select of a view of bare `VALUES` as `FROM (VALUES …) "*VALUES*"`, and prints it as `FROM ( VALUES …)` once that select is loaded again. A file with such a view
   loads, and the database it loads into renders it with that one difference, the same meaning. From there on it renders the same however often it is loaded again.
 - PostgreSQL: the options of a foreign table's columns are not dumped; the options of the foreign table itself are.
@@ -286,8 +295,20 @@ complete.
   on a MySQL routine that is not written in SQL, such as one in JavaScript.
 - In the `CANONICAL` order, the MySQL triggers of a table, timing and event come by name, so a file in that order creates them in another order than they fire when their names differ in it.
 - A MySQL event that a file creates runs where the event scheduler is on. The file keeps its schedule, and its status, `ENABLE` or `DISABLE`.
-- A MySQL view's select is the one `information_schema.VIEWS` stores. It names a function of the view's own schema without the schema, so the view loads only when that schema is the current database.
-- On MySQL, the file leaves out `WITH CHECK OPTION` on views.
+- A MySQL view's select is the one `information_schema.VIEWS` stores. It names a function of the view's own schema without the schema, so the view loads only after a `USE` of that schema,
+  which `databaseStatements` writes.
+- A MySQL column whose collation is not the default one of its character set reloads with the same character set and collation, but its table then renders with
+  `CHARACTER SET x COLLATE y` on the column, where the source's `SHOW CREATE TABLE` printed only `COLLATE y`. From there on the render stays the same.
+- Load a MySQL file in a session whose SQL mode has no `NO_BACKSLASH_ESCAPES`: the file creates its views in the session's SQL mode, and their selects are written with backslash
+  escapes.
+- A MySQL view that calls a function of a schema that the file does not hold fails to load: `VIEW_ROUTINE_USAGE` does not report such a call, so the loader cannot read the
+  function as a dependency.
+- MySQL shows a user the tables and views that a view's select reads only in the schemas that the user may read, so the edges of a view to other schemas can be missing. The loader
+  warns when it cannot confirm that the user has the global `SELECT` privilege.
+- MySQL keeps no SQL mode of a view, but derives in it whether a computed column of the view may be null: in a strict mode it may. A file creates each view in the SQL mode of
+  the session that loads it, so a view that was created in another one, such as by a `mysqldump` file in `NO_AUTO_VALUE_ON_ZERO`, loads with other nullable columns.
+- A MySQL file leaves out the character set and collation that a view or routine was created with (`character_set_client`, `collation_connection`): every object is created after
+  `SET NAMES utf8mb4`.
 
 ## Building from source
 

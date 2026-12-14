@@ -352,7 +352,7 @@ final class PostgresDependencyLoader
     static DatabaseObject withDependsOn(DatabaseObject object, List<Reference> dependsOn)
     {
         return switch (object) {
-            case Schema schema -> new Schema(schema.name(), schema.comment(), schema.defaultCollation(), schema.dependency(), dependsOn, schema.access());
+            case Schema schema -> new Schema(schema.name(), schema.comment(), schema.defaultCollation(), schema.dependency(), dependsOn, schema.access(), schema.defaultCharacterSet());
             case EnumType type -> new EnumType(type.name(), type.labels(), type.comment(), type.dependency(), dependsOn, type.access());
             case CompositeType type -> new CompositeType(type.name(), type.attributes(), type.comment(), type.dependency(), dependsOn, type.access());
             case RangeType range -> new RangeType(range.name(), range.subtype(), range.multirange(), range.multirangeSelected(), range.arrayType(), range.comment(),

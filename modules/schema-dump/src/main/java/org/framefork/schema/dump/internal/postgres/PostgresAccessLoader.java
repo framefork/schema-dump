@@ -280,7 +280,7 @@ final class PostgresAccessLoader
         Map<LoadEdges.Key, Access> accessOf)
     {
         return switch (object) {
-            case Schema schema -> new Schema(schema.name(), schema.comment(), schema.defaultCollation(), schema.dependency(), schema.dependsOn(), access);
+            case Schema schema -> new Schema(schema.name(), schema.comment(), schema.defaultCollation(), schema.dependency(), schema.dependsOn(), access, schema.defaultCharacterSet());
             case EnumType type -> new EnumType(type.name(), type.labels(), type.comment(), type.dependency(), type.dependsOn(), access);
             case CompositeType type -> new CompositeType(type.name(), type.attributes(), type.comment(), type.dependency(), type.dependsOn(), access);
             case RangeType range -> new RangeType(range.name(), range.subtype(), range.multirange(), range.multirangeSelected(), range.arrayType(), range.comment(),

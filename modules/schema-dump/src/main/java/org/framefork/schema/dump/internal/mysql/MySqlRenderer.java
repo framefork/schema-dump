@@ -1,17 +1,25 @@
 package org.framefork.schema.dump.internal.mysql;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
+import org.framefork.schema.dump.DatabaseObject;
+import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Dialect;
 import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.ObjectKind;
@@ -21,10 +29,12 @@ import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException.MissingDependency;
 import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.View;
+import org.framefork.schema.dump.format.Annotations;
 import org.framefork.schema.dump.format.ColumnAnnotation;
 import org.framefork.schema.dump.format.MySqlViewPlaceholder;
 import org.framefork.schema.dump.internal.LoadEdges.ObjectStatement;
@@ -49,12 +59,27 @@ import org.jspecify.annotations.Nullable;
  * above it state its column types, so every view needs them. With {@link CodeMode#FULL}, the views that {@link RenderOptions#columnAnnotations()} accepts
  * get them. A routine is written by {@link MySqlRoutineRenderer}.
  *
- * <p>A MySQL model has no dependency objects, so {@link RenderOptions#dependencies()} changes nothing, and the column annotations are the only annotations.
+ * <p>With {@link RenderOptions#sessionPreamble()}, the file starts with the session settings it loads with, and with
+ * {@link RenderOptions#databaseStatements()} it creates the schemas and uses each object's own before its statement. {@link RenderOptions#dependencies()}
+ * decides about the objects that the views of the view mode {@link CodeMode#FULL} need and the file does not select, which it writes as selected ones, with
+ * {@link Annotations#NOT_GENERATED} when {@link RenderOptions#annotations()} is on. A function that such a view calls is one of them when the routine mode
+ * is {@link CodeMode#NONE}, and the file then holds it in full, as a PostgreSQL file holds a view that a function returns the rows of without the views.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaRenderer} is the API.
  */
 public final class MySqlRenderer
 {
+
+    /** The SQL mode of a file's tables, which accepts the zero dates of a lax one. */
+    private static final String TABLE_SQL_MODE = "NO_AUTO_VALUE_ON_ZERO";
+
+    /**
+     * The session settings that a file starts with, see {@link RenderOptions#sessionPreamble()}, which keep the session's own SQL mode for the views, and
+     * the ones it ends with, which set back the foreign key checks and that SQL mode.
+     */
+    private static final List<String> PREAMBLE = List.of("SET NAMES utf8mb4", "SET FOREIGN_KEY_CHECKS = 0", "SET @session_sql_mode = @@SESSION.sql_mode",
+        "SET SESSION sql_mode = " + MySqlQuoting.quoteString(TABLE_SQL_MODE));
+    private static final List<String> POSTAMBLE = List.of("SET FOREIGN_KEY_CHECKS = 1", "SET SESSION sql_mode = @session_sql_mode");
 
     /** What {@code SHOW CREATE EVENT} prints in front of the event's name. */
     private static final Pattern EVENT = Pattern.compile("CREATE(?: DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`)? EVENT ");
@@ -73,29 +98,139 @@ public final class MySqlRenderer
      */
     public static String render(SchemaModel model, RenderOptions options)
     {
+        Set<LoadEdges.Key> dependencies = dependencies(model, options);
+        boolean withDependencies = options.dependencies() == DependencyRenderMode.RENDER;
+        Predicate<DatabaseObject> renders = object -> !object.dependency() || (withDependencies && (object instanceof Schema || dependencies.contains(LoadEdges.Key.of(Dialect.MYSQL, object))));
         List<ObjectStatement> result = new ArrayList<>();
+        if (options.databaseStatements()) {
+            for (Schema schema : model.objects(Schema.class)) {
+                if (renders.test(schema)) {
+                    result.add(new ObjectStatement(schema, database(schema)));
+                }
+            }
+        }
         for (Table table : model.objects(Table.class)) {
-            result.add(new ObjectStatement(table, table(table, options)));
+            if (renders.test(table)) {
+                result.add(new ObjectStatement(table, notGenerated(table.dependency(), table(table, options), options)));
+            }
         }
         if (options.views() != CodeMode.NONE) {
             for (View view : model.objects(View.class)) {
-                result.add(new ObjectStatement(view, options.views() == CodeMode.SIGNATURES ? viewSignature(view, options) : view(view, options)));
+                if (renders.test(view)) {
+                    RenderedObject statement = options.views() == CodeMode.SIGNATURES ? viewSignature(view, options) : view(view, options);
+                    if (options.sessionPreamble()) {
+                        // MySQL derives whether a column of a view may be null in the SQL mode it creates the view in, and keeps no mode of a view: the
+                        // session's own is the one that views are usually created in, where a computed column may be null in a strict mode.
+                        statement = statement.withStatement("SET SESSION sql_mode = @session_sql_mode;\n" + statement.statement() + ";\nSET SESSION sql_mode = "
+                            + MySqlQuoting.quoteString(TABLE_SQL_MODE));
+                    }
+                    result.add(new ObjectStatement(view, notGenerated(view.dependency(), use(view.name(), statement, options), options)));
+                }
             }
         }
-        if (options.routines() != CodeMode.NONE) {
-            String defaultCollation = commonCollation(model);
-            for (Routine routine : model.objects(Routine.class)) {
-                result.add(new ObjectStatement(routine, MySqlRoutineRenderer.render(routine, options, defaultCollation)));
+        String defaultCollation = model.objects(Routine.class).isEmpty() || (options.routines() == CodeMode.NONE && dependencies.isEmpty()) ? null : commonCollation(model);
+        for (Routine routine : model.objects(Routine.class)) {
+            // A function that a view needs while the routine mode leaves the routines out is a dependency object, which the file holds in full.
+            boolean neededByAView = withDependencies && dependencies.contains(LoadEdges.Key.of(Dialect.MYSQL, routine));
+            if (options.routines() != CodeMode.NONE ? renders.test(routine) : neededByAView) {
+                CodeMode mode = options.routines() != CodeMode.NONE ? options.routines() : CodeMode.FULL;
+                RenderedObject statement = MySqlRoutineRenderer.render(routine, options, defaultCollation, mode);
+                result.add(new ObjectStatement(routine, notGenerated(routine.dependency() || neededByAView, use(routine.name(), statement, options), options)));
             }
         }
         for (Trigger trigger : model.objects(Trigger.class)) {
-            result.add(new ObjectStatement(trigger, trigger(trigger, options)));
+            result.add(new ObjectStatement(trigger, use(trigger.table(), trigger(trigger, options), options)));
         }
         for (Event event : model.objects(Event.class)) {
-            result.add(new ObjectStatement(event, event(event, options)));
+            result.add(new ObjectStatement(event, use(event.name(), event(event, options), options)));
         }
         List<RenderedObject> statements = withTriggerOrder(LoadEdges.withObjectEdges(Dialect.MYSQL, result), model.objects(Trigger.class));
-        return RenderedFile.join(statements, options.order());
+        return options.sessionPreamble() ? RenderedFile.join(statements, options.order(), PREAMBLE, POSTAMBLE) : RenderedFile.join(statements, options.order());
+    }
+
+    /**
+     * The keys of the objects that the rendered ones need along {@link MySqlLoader#DEPENDENCY_REASONS} and that the file does not hold as selected ones: the
+     * tables, views and functions that the selects of the views read and call, when the view mode is {@link CodeMode#FULL}.
+     *
+     * @throws SchemaRenderException with the dependency mode {@link DependencyRenderMode#FAIL} when there is any, and with any other mode than
+     *     {@link DependencyRenderMode#SKIP} when a reference points to no object of the model
+     */
+    private static Set<LoadEdges.Key> dependencies(SchemaModel model, RenderOptions options)
+    {
+        if (options.views() != CodeMode.FULL) {
+            return Set.of();
+        }
+        Map<LoadEdges.Key, DatabaseObject> byKey = new HashMap<>();
+        model.objects().forEach(object -> byKey.putIfAbsent(LoadEdges.Key.of(Dialect.MYSQL, object), object));
+        Set<LoadEdges.Key> selected = model.objects().stream().filter(object -> !object.dependency() && (options.routines() != CodeMode.NONE || !(object instanceof Routine)))
+            .map(object -> LoadEdges.Key.of(Dialect.MYSQL, object)).collect(Collectors.toSet());
+        Set<LoadEdges.Key> result = new LinkedHashSet<>();
+        List<MissingDependency> edges = new ArrayList<>();
+        List<MissingDependency> unknown = new ArrayList<>();
+        Deque<DatabaseObject> found = new ArrayDeque<>(model.objects(View.class).stream().filter(view -> !view.dependency()).toList());
+        while (!found.isEmpty()) {
+            DatabaseObject object = found.remove();
+            for (Reference reference : object.dependsOn()) {
+                if (!MySqlLoader.DEPENDENCY_REASONS.contains(reference.reason())) {
+                    continue;
+                }
+                LoadEdges.Key key = LoadEdges.Key.of(Dialect.MYSQL, reference);
+                DatabaseObject target = byKey.get(key);
+                if (target == null) {
+                    unknown.add(new MissingDependency(object, reference));
+                } else if (!selected.contains(key)) {
+                    edges.add(new MissingDependency(object, reference));
+                    if (result.add(key)) {
+                        found.add(target);
+                    }
+                }
+            }
+        }
+        if (!unknown.isEmpty() && options.dependencies() != DependencyRenderMode.SKIP) {
+            throw new SchemaRenderException(unknown.stream().map(edge -> "the " + kind(edge.object().kind()) + " " + edge.object().name() + " needs the "
+                    + kind(edge.reference().kind()) + " " + edge.reference().name()).sorted().collect(Collectors.joining("; ", "In the model, ", ", which the model does not hold."))
+                + " Load the model with the dependency mode load as a user who sees them, or render it with the dependency mode skip", unknown);
+        }
+        if (!edges.isEmpty() && options.dependencies() == DependencyRenderMode.FAIL) {
+            throw new SchemaRenderException(edges.stream().map(edge -> "the " + kind(edge.reference().kind()) + " " + edge.reference().name() + ", which the "
+                    + kind(edge.object().kind()) + " " + edge.object().name() + " needs").sorted()
+                .collect(Collectors.joining("; ", "The rendered objects need objects that the file holds only as dependencies, which the dependency mode fail refuses: ", "."))
+                + " Select them with the load options, or use the dependency mode render or skip", edges);
+        }
+        return result;
+    }
+
+    private static String kind(ObjectKind kind)
+    {
+        return kind.name().toLowerCase(Locale.ROOT).replace('_', ' ');
+    }
+
+    /** The statement with {@link Annotations#NOT_GENERATED} above it, when it is of a dependency object and the options write annotations. */
+    private static RenderedObject notGenerated(boolean dependency, RenderedObject statement, RenderOptions options)
+    {
+        if (!dependency || !options.annotations()) {
+            return statement;
+        }
+        List<String> headers = new ArrayList<>();
+        headers.add(Annotations.line(Annotations.NOT_GENERATED));
+        headers.addAll(statement.headerLines());
+        return statement.withHeaderLines(headers);
+    }
+
+    /** The statement after a {@code USE} of the schema, with {@link RenderOptions#databaseStatements()}. */
+    private static RenderedObject use(ObjectName name, RenderedObject statement, RenderOptions options)
+    {
+        return options.databaseStatements() ? statement.withStatement("USE " + name.quotedSchema() + ";\n" + statement.statement()) : statement;
+    }
+
+    /** The schema's {@code CREATE DATABASE IF NOT EXISTS}, and its {@code ALTER DATABASE} for a database that exists, with its default character set and collation. */
+    private static RenderedObject database(Schema schema)
+    {
+        String quoted = schema.name().quotedName();
+        String defaults = (schema.defaultCharacterSet() == null ? "" : " DEFAULT CHARACTER SET " + schema.defaultCharacterSet())
+            + (schema.defaultCollation() == null ? "" : " COLLATE " + schema.defaultCollation());
+        String statement = "CREATE DATABASE IF NOT EXISTS " + quoted + defaults + (defaults.isEmpty() ? "" : ";\nALTER DATABASE " + quoted + defaults);
+        return RenderedObject.of(ObjectKind.SCHEMA, schema.name().name(), schema.name().name(), statement);
     }
 
     /**
@@ -211,7 +346,8 @@ public final class MySqlRenderer
             throw new SchemaRenderException("MySQL does not show this user the definition of the view " + view.name()
                 + ", which the view mode full dumps. Grant the user the SHOW VIEW privilege, or use the view mode signatures");
         }
-        String withDefinition = withViewDefinition(showCreate, definition);
+        String withDefinition = withViewDefinition(showCreate, definition)
+            + (options.viewOptions() && view.checkOption() != null ? " WITH " + Objects.requireNonNull(view.checkOption()).name() + " CHECK OPTION" : "");
         String statement = qualify(MySqlDefiner.in(withDefinition, options), view.name(), true);
         List<String> header = options.columnAnnotations().test(view) ? columnAnnotations(view) : List.of();
         return RenderedObject.view(view.name().schema(), view.name().name(), header, statement);
