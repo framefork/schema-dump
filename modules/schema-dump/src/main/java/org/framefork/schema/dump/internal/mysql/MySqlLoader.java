@@ -161,7 +161,7 @@ public final class MySqlLoader
         if (options.unreadableDefinitions() == UnreadableDefinitionMode.FAIL) {
             failOnUnreadableDefinitions(objects.stream().filter(object -> !object.dependency()).toList());
         }
-        return new SchemaModel(Dialect.MYSQL, schemas, objects);
+        return new SchemaModel(Dialect.MYSQL, schemas, objects, null);
     }
 
     /** Which objects of a schema to load, by name and kind. */
@@ -340,7 +340,7 @@ public final class MySqlLoader
             }
         }
         return new Table(name, partitioned ? Table.Type.PARTITIONED : Table.Type.ORDINARY, false, false, null, null, null, columns, constraints, indexes, List.of(), comment,
-            dependency, dependsOn, showCreate, autoIncrement, options);
+            dependency, dependsOn, showCreate, autoIncrement, options, null, List.of(), null, false, false, List.of());
     }
 
     /**
@@ -641,7 +641,7 @@ public final class MySqlLoader
             }
         }
         return new View(name, false, viewColumns(connection, name), definition, List.of(), null, dependency, dependsOn, showCreate, row == null ? null : row.definer(), List.of(),
-            row == null ? null : row.checkOption());
+            row == null ? null : row.checkOption(), null);
     }
 
     /** The columns of the view, in its column order, with the types MySQL derived for them. Empty when MySQL cannot resolve the view's select. */
@@ -658,7 +658,7 @@ public final class MySqlLoader
                     String name = requireValue(rs.getString(1), "COLUMN_NAME");
                     DataType type = dataType(requireValue(rs.getString(2), "COLUMN_TYPE"), requireValue(rs.getString(3), "DATA_TYPE"), rs.getString(7), rs.getString(8));
                     columns.add(new Column(new Identifier(name, MySqlQuoting.quoteIdentifier(name)), type, null, Column.Identity.NONE, Column.Generation.NONE,
-                        !"YES".equals(rs.getString(4)), rs.getString(5), null, emptyToNull(rs.getString(6))));
+                        !"YES".equals(rs.getString(4)), rs.getString(5), null, emptyToNull(rs.getString(6)), null, true, null, false, false, null, false));
                 }
             }
         }

@@ -20,8 +20,8 @@ import org.junit.jupiter.api.Test;
 class LoadEdgesTest
 {
 
-    private static final DataType INTEGER = new DataType("int", new ObjectName("", "int", "", "int"), false, null);
-    private static final DataType TEXT = new DataType("text", new ObjectName("", "text", "", "text"), false, null);
+    private static final DataType INTEGER = new DataType("int", new ObjectName("", "int", "", "int"), false, null, null, null);
+    private static final DataType TEXT = new DataType("text", new ObjectName("", "text", "", "text"), false, null, null, null);
 
     @Test
     void onlyForeignKeysAndTheOwnershipOfSequencesLeaveTheObjectsOwnStatementUnordered()
@@ -36,7 +36,7 @@ class LoadEdgesTest
     {
         Routine ofInteger = function(INTEGER);
         Routine ofText = function(TEXT);
-        Reference byName = new Reference(ObjectKind.FUNCTION, ofInteger.name(), Reference.Reason.ROUTINE_USAGE);
+        Reference byName = new Reference(ObjectKind.FUNCTION, ofInteger.name(), List.of(), Reference.Reason.ROUTINE_USAGE);
 
         assertThat(LoadEdges.Key.of(Dialect.POSTGRESQL, Reference.to(ofInteger, Reference.Reason.ROUTINE_USAGE)))
             .isEqualTo(LoadEdges.Key.of(Dialect.POSTGRESQL, ofInteger))
@@ -52,10 +52,10 @@ class LoadEdgesTest
         Routine function = function(INTEGER);
         View other = view("other", List.of());
         View view = view("v", List.of(
-            new Reference(ObjectKind.FUNCTION, function.name(), Reference.Reason.ROUTINE_USAGE),
-            new Reference(ObjectKind.FUNCTION, function.name(), Reference.Reason.ROUTINE_USAGE),
-            new Reference(ObjectKind.VIEW, other.name(), Reference.Reason.FOREIGN_KEY),
-            new Reference(ObjectKind.VIEW, new ObjectName("app", "missing", "`app`", "`missing`"), Reference.Reason.VIEW_USAGE)));
+            new Reference(ObjectKind.FUNCTION, function.name(), List.of(), Reference.Reason.ROUTINE_USAGE),
+            new Reference(ObjectKind.FUNCTION, function.name(), List.of(), Reference.Reason.ROUTINE_USAGE),
+            new Reference(ObjectKind.VIEW, other.name(), List.of(), Reference.Reason.FOREIGN_KEY),
+            new Reference(ObjectKind.VIEW, new ObjectName("app", "missing", "`app`", "`missing`"), List.of(), Reference.Reason.VIEW_USAGE)));
         RenderedObject functionStatement = RenderedObject.of(ObjectKind.FUNCTION, "app", "f", "CREATE FUNCTION `app`.`f`(a int)");
 
         List<RenderedObject> statements = LoadEdges.withObjectEdges(Dialect.MYSQL, List.of(
@@ -84,11 +84,11 @@ class LoadEdgesTest
     private static Routine function(DataType argument)
     {
         return new Routine(new ObjectName("app", "f", "`app`", "`f`"), Routine.Type.FUNCTION, List.of(new Routine.Parameter(new Identifier("a", "`a`"), Routine.Mode.IN, argument, null)),
-            INTEGER, false, null, null, 0, null, null, null, null, null, null, false, List.of(), "SQL", null);
+            INTEGER, false, null, null, 0, null, null, null, null, null, null, false, List.of(), "SQL", null, null, null);
     }
 
     private static View view(String name, List<Reference> dependsOn)
     {
-        return new View(new ObjectName("app", name, "`app`", "`" + name + "`"), false, List.of(), "select 1", List.of(), null, false, dependsOn, null, null);
+        return new View(new ObjectName("app", name, "`app`", "`" + name + "`"), false, List.of(), "select 1", List.of(), null, false, dependsOn, null, null, List.of(), null, null);
     }
 }

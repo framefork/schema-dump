@@ -19,27 +19,9 @@ public record Schema(ObjectName name, @Nullable String comment, @Nullable String
     @Nullable String defaultCharacterSet) implements DatabaseObject
 {
 
-    /** Without the default character set. */
-    public Schema(ObjectName name, @Nullable String comment, @Nullable String defaultCollation, boolean dependency, List<Reference> dependsOn, @Nullable Access access)
-    {
-        this(name, comment, defaultCollation, dependency, dependsOn, access, null);
-    }
-
-    /** Without access. */
-    public Schema(ObjectName name, @Nullable String comment, @Nullable String defaultCollation, boolean dependency, List<Reference> dependsOn)
-    {
-        this(name, comment, defaultCollation, dependency, dependsOn, null);
-    }
-
     public Schema
     {
         dependsOn = List.copyOf(dependsOn);
-    }
-
-    /** A selected schema without a default collation, as every PostgreSQL schema is. */
-    public Schema(ObjectName name, @Nullable String comment)
-    {
-        this(name, comment, null, false, List.of());
     }
 
     @Override

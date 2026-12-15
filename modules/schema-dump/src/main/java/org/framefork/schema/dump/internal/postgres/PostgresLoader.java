@@ -251,9 +251,9 @@ public final class PostgresLoader
         // A function's reference to its rows stays without the dependency it points to.
         Map<Long, Reference> rowTypes = new HashMap<>();
         Stream.concat(relations.stream(), rowRelationDependencies.stream())
-            .forEach(relation -> rowTypes.put(relation.oid(), new Reference(relation.objectKind(), relation.name(), Reference.Reason.ROW_TYPE)));
+            .forEach(relation -> rowTypes.put(relation.oid(), new Reference(relation.objectKind(), relation.name(), List.of(), Reference.Reason.ROW_TYPE)));
         Stream.concat(types.stream(), rowTypeDependencies.stream()).filter(PostgresTypeLoader.TypeRow::composite)
-            .forEach(type -> rowTypes.put(type.relation(), new Reference(ObjectKind.TYPE, type.name(), Reference.Reason.ROW_TYPE)));
+            .forEach(type -> rowTypes.put(type.relation(), new Reference(ObjectKind.TYPE, type.name(), List.of(), Reference.Reason.ROW_TYPE)));
 
         List<DatabaseObject> objects = new ArrayList<>();
         if (kinds.contains(ObjectKind.SCHEMA)) {
@@ -294,7 +294,7 @@ public final class PostgresLoader
         List<Reference> of(List<Column> columns)
         {
             return columns.stream().map(column -> column.type().name()).filter(domains::contains).distinct()
-                .map(domain -> new Reference(ObjectKind.DOMAIN, domain, Reference.Reason.COLUMN_TYPE)).toList();
+                .map(domain -> new Reference(ObjectKind.DOMAIN, domain, List.of(), Reference.Reason.COLUMN_TYPE)).toList();
         }
     }
 
@@ -313,7 +313,7 @@ public final class PostgresLoader
         return catalog.inSchemas(SCHEMAS, schemas, row -> {
             String name = row.getString("nspname");
             String quoted = row.getString("quoted");
-            return new Schema(new ObjectName(name, name, quoted, quoted), row.getString("comment"));
+            return new Schema(new ObjectName(name, name, quoted, quoted), row.getString("comment"), null, false, List.of(), null, null);
         });
     }
 
@@ -338,7 +338,7 @@ public final class PostgresLoader
             return new SequenceRow(row.getLong("oid"), new Sequence(name, PostgresRows.dataType(row), row.getLong("seqstart"), row.getLong("seqincrement"), row.getLong("seqmin"),
                 row.getLong("seqmax"), row.getBoolean("seqcycle"), serialColumnTables.getOrDefault(new PostgresName(name.schema(), name.name()), List.of()), row.getString("comment"),
                 false, List.of(), row.getLong("seqcache"),
-                owner == null ? null : new Sequence.OwnedBy(owner, Objects.requireNonNull(PostgresRows.identifier(row, "owner_column")))));
+                owner == null ? null : new Sequence.OwnedBy(owner, Objects.requireNonNull(PostgresRows.identifier(row, "owner_column"))), null, null, false));
         }).stream()
             .filter(row -> options.selects(row.sequence().name().schema(), row.sequence().name().name()) && !leftOut.relations().contains(row.oid()))
             .map(SequenceRow::sequence).toList();
@@ -396,9 +396,10 @@ public final class PostgresLoader
             row.getBoolean("attnotnull"), generation == Column.Generation.NONE ? expression : null, generation == Column.Generation.NONE ? null : expression, row.getString("comment"),
             identitySequence == null ? null : new Column.IdentitySequence(identitySequence, row.getLong("seqstart"), row.getLong("seqincrement"), row.getLong("seqmin"),
                 row.getLong("seqmax"), row.getLong("seqcache"), row.getBoolean("seqcycle"), new DataType(row.getString("identity_type"),
-                    new ObjectName("pg_catalog", row.getString("identity_type_name"), "pg_catalog", row.getString("identity_type_name")), false, null)),
+                    new ObjectName("pg_catalog", row.getString("identity_type_name"), "pg_catalog", row.getString("identity_type_name")), false, null, null, null), null, false, null),
             row.getBoolean("attislocal"),
-            notNull == null ? null : new Column.NotNullConstraint(notNull, row.getBoolean("not_null_no_inherit"), row.getBoolean("not_null_validated"), row.getBoolean("not_null_local")));
+            notNull == null ? null : new Column.NotNullConstraint(notNull, row.getBoolean("not_null_no_inherit"), row.getBoolean("not_null_validated"), row.getBoolean("not_null_local")),
+            false, false, null, false);
     }
 
     private static List<Table> tables(PostgresCatalog catalog, List<Relation> tables, Map<Long, List<Column>> columns, ColumnTypes columnTypes) throws SQLException
@@ -417,7 +418,7 @@ public final class PostgresLoader
             List<Column> ofTable = columns.getOrDefault(table.oid(), List.of());
             result.add(new Table(table.name(), type, table.unlogged(), table.partition(), table.partitionBound(), table.partitionKey(), table.server(), ofTable,
                 constraints.getOrDefault(table.oid(), List.of()), indexes.getOrDefault(table.oid(), List.of()), parents.getOrDefault(table.oid(), List.of()), table.comment(),
-                table.dependency(), columnTypes.of(ofTable), null, null, List.of(), table.ofType(), table.foreignOptions()));
+                table.dependency(), columnTypes.of(ofTable), null, null, List.of(), table.ofType(), table.foreignOptions(), null, false, false, List.of()));
         }
         return result;
     }
@@ -434,12 +435,12 @@ public final class PostgresLoader
         boolean foreignKey = type == Table.ConstraintType.FOREIGN_KEY;
         return new Table.Constraint(Objects.requireNonNull(PostgresRows.identifier(row, "conname")), type, row.getString("definition"),
             foreignKey ? PostgresRows.objectName(row, "referenced") : null, foreignKey ? row.getString("referenced") : null, PostgresRows.identifier(row, "used_index"),
-            row.getInt("usable_indexes"), row.getBoolean("made_by_postgres"), row.getBoolean("conislocal"), row.getBoolean("convalidated"), row.getBoolean("from_parent_table"));
+            row.getInt("usable_indexes"), row.getBoolean("made_by_postgres"), row.getBoolean("conislocal"), row.getBoolean("convalidated"), row.getBoolean("from_parent_table"), List.of(), List.of(), List.of());
     }
 
     private static Index index(ResultSet row) throws SQLException
     {
-        return new Index(Objects.requireNonNull(PostgresRows.identifier(row, "relname")), row.getString("definition"), List.of(), PostgresRows.identifier(row, "parent"));
+        return new Index(Objects.requireNonNull(PostgresRows.identifier(row, "relname")), row.getString("definition"), List.of(), PostgresRows.identifier(row, "parent"), List.of(), false, null, true, null);
     }
 
     private static List<View> views(PostgresCatalog catalog, List<Relation> views, Map<Long, List<Column>> columns, ColumnTypes columnTypes) throws SQLException
@@ -455,7 +456,7 @@ public final class PostgresLoader
             result.put(view.oid(), new View(view.name(), view.kind().equals("m"), ofView, select == null ? null : select.getFirst(), indexes.getOrDefault(view.oid(), List.of()),
                 view.comment(), view.dependency(), columnTypes.of(ofView), null, null,
                 view.options().stream().filter(option -> !option.name().equals("check_option")).toList(),
-                checkOption == null ? null : checkOption.equals("cascaded") ? View.CheckOption.CASCADED : View.CheckOption.LOCAL));
+                checkOption == null ? null : checkOption.equals("cascaded") ? View.CheckOption.CASCADED : View.CheckOption.LOCAL, null));
         }
         return List.copyOf(result.values());
     }

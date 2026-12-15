@@ -727,9 +727,9 @@ abstract class MySqlGoldenSuite
             }
             List<DatabaseObject> triggers = model.objects().stream().filter(Trigger.class::isInstance).toList();
             assertThat(triggers).as("the triggers of " + fixture).isNotEmpty();
-            String rest = SchemaRenderer.render(new SchemaModel(model.dialect(), model.schemas(), model.objects().stream().filter(object -> !(object instanceof Trigger)).toList()),
+            String rest = SchemaRenderer.render(new SchemaModel(model.dialect(), model.schemas(), model.objects().stream().filter(object -> !(object instanceof Trigger)).toList(), null),
                 RenderOptions.defaults());
-            String onlyTriggers = SchemaRenderer.render(new SchemaModel(model.dialect(), model.schemas(), triggers), RenderOptions.defaults());
+            String onlyTriggers = SchemaRenderer.render(new SchemaModel(model.dialect(), model.schemas(), triggers, null), RenderOptions.defaults());
 
             resetTarget();
             applyToTarget(fixture + "-rest", rest);
@@ -873,7 +873,7 @@ abstract class MySqlGoldenSuite
         try (Connection connection = root()) {
             SchemaModel full = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).build());
             SchemaModel routines = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.FUNCTION, ObjectKind.PROCEDURE).build());
-            SchemaModel fullRoutines = new SchemaModel(full.dialect(), full.schemas(), full.objects().stream().filter(object -> object instanceof Routine || object instanceof Schema).toList());
+            SchemaModel fullRoutines = new SchemaModel(full.dialect(), full.schemas(), full.objects().stream().filter(object -> object instanceof Routine || object instanceof Schema).toList(), null);
 
             assertThat(routines.objects(Schema.class)).hasSize(2).allSatisfy(schema -> assertThat(schema.dependency()).isTrue());
             assertThat(SchemaRenderer.render(routines, signatures().build())).isEqualTo(SchemaRenderer.render(fullRoutines, signatures().build()));

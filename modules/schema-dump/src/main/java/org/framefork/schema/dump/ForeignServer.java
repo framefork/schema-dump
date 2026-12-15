@@ -21,13 +21,6 @@ public record ForeignServer(ObjectName name, Identifier wrapper, @Nullable Strin
     boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
 
-    /** Without access. */
-    public ForeignServer(ObjectName name, Identifier wrapper, @Nullable String type, @Nullable String version, List<CatalogOption> options, @Nullable String comment, boolean dependency,
-        List<Reference> dependsOn)
-    {
-        this(name, wrapper, type, version, options, comment, dependency, dependsOn, null);
-    }
-
     public ForeignServer
     {
         options = List.copyOf(options);

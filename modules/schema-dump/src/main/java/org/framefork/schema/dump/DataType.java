@@ -17,10 +17,4 @@ import org.jspecify.annotations.Nullable;
  */
 public record DataType(String sql, ObjectName name, boolean pseudo, @Nullable ObjectName element, @Nullable String characterSet, @Nullable String collation)
 {
-
-    /** A type without a character set and collation, as every PostgreSQL type is. */
-    public DataType(String sql, ObjectName name, boolean pseudo, @Nullable ObjectName element)
-    {
-        this(sql, name, pseudo, element, null, null);
-    }
 }

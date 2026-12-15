@@ -21,13 +21,6 @@ public record Domain(ObjectName name, DataType baseType, @Nullable String collat
     @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
 
-    /** Without access. */
-    public Domain(ObjectName name, DataType baseType, @Nullable String collation, boolean notNull, List<Check> checks, @Nullable String defaultValue, @Nullable String comment, boolean dependency,
-        List<Reference> dependsOn)
-    {
-        this(name, baseType, collation, notNull, checks, defaultValue, comment, dependency, dependsOn, null);
-    }
-
     public Domain
     {
         checks = List.copyOf(checks);
@@ -50,11 +43,5 @@ public record Domain(ObjectName name, DataType baseType, @Nullable String collat
      */
     public record Check(Identifier name, String definition, boolean validated)
     {
-
-        /** A validated check. */
-        public Check(Identifier name, String definition)
-        {
-            this(name, definition, true);
-        }
     }
 }

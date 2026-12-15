@@ -37,24 +37,6 @@ public record Routine(ObjectName name, Type type, List<Parameter> parameters, @N
     @Nullable String sqlMode, @Nullable Access access, @Nullable String definer) implements DatabaseObject
 {
 
-    /** Without the definer. */
-    public Routine(ObjectName name, Type type, List<Parameter> parameters, @Nullable DataType returnType, boolean returnsSet, @Nullable ObjectName rowType, @Nullable Integer overload,
-        int argumentOrder, @Nullable Aggregate aggregate, @Nullable String definition, @Nullable String definitionArguments, @Nullable String definitionResult, @Nullable String sqlBody,
-        @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String language, @Nullable String sqlMode, @Nullable Access access)
-    {
-        this(name, type, parameters, returnType, returnsSet, rowType, overload, argumentOrder, aggregate, definition, definitionArguments, definitionResult, sqlBody, comment, dependency, dependsOn,
-            language, sqlMode, access, null);
-    }
-
-    /** Without access. */
-    public Routine(ObjectName name, Type type, List<Parameter> parameters, @Nullable DataType returnType, boolean returnsSet, @Nullable ObjectName rowType, @Nullable Integer overload,
-        int argumentOrder, @Nullable Aggregate aggregate, @Nullable String definition, @Nullable String definitionArguments, @Nullable String definitionResult, @Nullable String sqlBody,
-        @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String language, @Nullable String sqlMode)
-    {
-        this(name, type, parameters, returnType, returnsSet, rowType, overload, argumentOrder, aggregate, definition, definitionArguments, definitionResult, sqlBody, comment, dependency, dependsOn,
-            language, sqlMode, null);
-    }
-
     public Routine
     {
         parameters = List.copyOf(parameters);
@@ -140,12 +122,6 @@ public record Routine(ObjectName name, Type type, List<Parameter> parameters, @N
         int stateSpace, boolean finalExtra, Modify finalModify, @Nullable ObjectName combineFunction, @Nullable ObjectName serialFunction, @Nullable ObjectName deserialFunction,
         @Nullable Moving moving, @Nullable ObjectName sortOperator, Parallel parallel)
     {
-
-        /** An ordinary aggregate with no other options. */
-        public Aggregate(ObjectName stateFunction, DataType stateType, @Nullable ObjectName finalFunction, @Nullable String initialValue)
-        {
-            this(stateFunction, stateType, finalFunction, initialValue, Kind.NORMAL, 0, 0, false, Modify.READ_ONLY, null, null, null, null, null, Parallel.UNSAFE);
-        }
 
         /** What kind of aggregate an aggregate is. */
         public enum Kind

@@ -20,12 +20,6 @@ public record Reference(ObjectKind kind, ObjectName name, List<DataType> argumen
         argumentTypes = List.copyOf(argumentTypes);
     }
 
-    /** A reference to an object that is no function or procedure. */
-    public Reference(ObjectKind kind, ObjectName name, Reason reason)
-    {
-        this(kind, name, List.of(), reason);
-    }
-
     /** A reference to the object, with the argument types of a routine. */
     public static Reference to(DatabaseObject object, Reason reason)
     {

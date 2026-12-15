@@ -32,21 +32,6 @@ public record Column(Identifier name, DataType type, @Nullable String collation,
     boolean invisible, boolean autoIncrement, @Nullable String onUpdate, boolean defaultExpression)
 {
 
-    /** A column without the facts that only MySQL has. */
-    public Column(Identifier name, DataType type, @Nullable String collation, Identity identity, Generation generation, boolean notNull, @Nullable String defaultValue,
-        @Nullable String generationExpression, @Nullable String comment, @Nullable IdentitySequence identitySequence, boolean local, @Nullable NotNullConstraint notNullConstraint)
-    {
-        this(name, type, collation, identity, generation, notNull, defaultValue, generationExpression, comment, identitySequence, local, notNullConstraint, false, false, null,
-            false);
-    }
-
-    /** A column that is not an identity column with its sequence, that its table defines itself, without a named {@code NOT NULL} constraint. */
-    public Column(Identifier name, DataType type, @Nullable String collation, Identity identity, Generation generation, boolean notNull, @Nullable String defaultValue,
-        @Nullable String generationExpression, @Nullable String comment)
-    {
-        this(name, type, collation, identity, generation, notNull, defaultValue, generationExpression, comment, null, true, null);
-    }
-
     /**
      * The sequence of an identity column.
      *
@@ -65,19 +50,6 @@ public record Column(Identifier name, DataType type, @Nullable String collation,
     public record IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType,
         @Nullable Long lastValue, boolean called, @Nullable Access access)
     {
-
-        /** Without its access. */
-        public IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType,
-            @Nullable Long lastValue, boolean called)
-        {
-            this(name, start, increment, minValue, maxValue, cache, cycle, dataType, lastValue, called, null);
-        }
-
-        /** Without its value. */
-        public IdentitySequence(ObjectName name, long start, long increment, long minValue, long maxValue, long cache, boolean cycle, DataType dataType)
-        {
-            this(name, start, increment, minValue, maxValue, cache, cycle, dataType, null, false);
-        }
     }
 
     /**

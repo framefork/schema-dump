@@ -19,7 +19,7 @@ class SchemaRendererTest
     @TempDir
     Path tempDir;
 
-    private final SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(new Schema(new ObjectName("app", "app", "app", "app"), "the app")));
+    private final SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(new Schema(new ObjectName("app", "app", "app", "app"), "the app", null, false, List.of(), null, null)), null);
 
     @Test
     void writesTheFileCreatingItsDirectories() throws Exception
@@ -43,8 +43,8 @@ class SchemaRendererTest
     {
         Path file = tempDir.resolve("schema.sql");
         Files.writeString(file, "committed");
-        View view = new View(new ObjectName("app", "v", "`app`", "`v`"), false, List.of(), null, List.of(), null, false, List.of(), null, null);
-        SchemaModel unreadable = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
+        View view = new View(new ObjectName("app", "v", "`app`", "`v`"), false, List.of(), null, List.of(), null, false, List.of(), null, null, List.of(), null, null);
+        SchemaModel unreadable = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view), null);
 
         assertThatThrownBy(() -> SchemaRenderer.render(unreadable, RenderOptions.defaults(), file)).isInstanceOf(SchemaRenderException.class).hasMessageContaining("SHOW VIEW");
 

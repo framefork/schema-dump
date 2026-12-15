@@ -322,6 +322,6 @@ final class PostgresAccessLoader
         return new Column(column.name(), column.type(), column.collation(), column.identity(), column.generation(), column.notNull(), column.defaultValue(),
             column.generationExpression(), column.comment(), new Column.IdentitySequence(identity.name(), identity.start(), identity.increment(), identity.minValue(),
             identity.maxValue(), identity.cache(), identity.cycle(), identity.dataType(), value == null ? null : value.lastValue(), value != null && value.called(), access),
-            column.local(), column.notNullConstraint());
+            column.local(), column.notNullConstraint(), column.invisible(), column.autoIncrement(), column.onUpdate(), column.defaultExpression());
     }
 }

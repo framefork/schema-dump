@@ -16,12 +16,6 @@ import org.jspecify.annotations.Nullable;
 public record EnumType(ObjectName name, List<String> labels, @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
 
-    /** Without access. */
-    public EnumType(ObjectName name, List<String> labels, @Nullable String comment, boolean dependency, List<Reference> dependsOn)
-    {
-        this(name, labels, comment, dependency, dependsOn, null);
-    }
-
     public EnumType
     {
         labels = List.copyOf(labels);

@@ -247,7 +247,7 @@ final class PostgresDependencyLoader
             List<Reference> own = parts.remove("CONSTRAINT:" + constraint.name().name());
             return own == null ? constraint : new Table.Constraint(constraint.name(), constraint.type(), constraint.definition(), constraint.referencedTable(),
                 constraint.referencedTableInDefinition(), constraint.index(), constraint.matchingUniqueIndexes(), constraint.implicit(), constraint.local(), constraint.validated(),
-                constraint.fromParentTable(), merged(constraint.dependsOn(), own));
+                constraint.fromParentTable(), merged(constraint.dependsOn(), own), constraint.columns(), constraint.referencedColumns());
         }).toList();
         List<Table.Policy> policies = table.policies().stream().map(policy -> {
             List<Reference> own = parts.remove("POLICY:" + policy.name().name());
@@ -281,7 +281,8 @@ final class PostgresDependencyLoader
     private static Index withParts(Index index, Map<String, List<Reference>> parts)
     {
         List<Reference> own = parts.remove("INDEX:" + index.name().name());
-        return own == null ? index : new Index(index.name(), index.definition(), merged(index.dependsOn(), own), index.parent());
+        return own == null ? index : new Index(index.name(), index.definition(), merged(index.dependsOn(), own), index.parent(), index.parts(), index.unique(),
+            index.method(), index.visible(), index.comment());
     }
 
     /** By reason, then kind, schema and name, then argument types. */

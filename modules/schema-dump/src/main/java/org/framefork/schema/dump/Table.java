@@ -45,24 +45,6 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
     boolean forceRowSecurity, List<Policy> policies) implements DatabaseObject
 {
 
-    /** Without access, rowSecurity, forceRowSecurity, policies. */
-    public Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server, List<Column> columns,
-        List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String showCreate,
-        @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType, List<CatalogOption> foreignOptions)
-    {
-        this(name, type, unlogged, partition, partitionBound, partitionKey, server, columns, constraints, indexes, parents, comment, dependency, dependsOn, showCreate, autoIncrement, options, ofType,
-            foreignOptions, null, false, false, List.of());
-    }
-
-    /** A table that is not a typed table. */
-    public Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
-        List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
-        @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options)
-    {
-        this(name, type, unlogged, partition, partitionBound, partitionKey, server, columns, constraints, indexes, parents, comment, dependency, dependsOn, showCreate, autoIncrement,
-            options, null, List.of());
-    }
-
     public Table
     {
         columns = List.copyOf(columns);
@@ -133,28 +115,6 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
             dependsOn = List.copyOf(dependsOn);
             columns = List.copyOf(columns);
             referencedColumns = List.copyOf(referencedColumns);
-        }
-
-        /** A constraint without its column lists, as on PostgreSQL. */
-        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable, List<Reference> dependsOn)
-        {
-            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, local, validated, fromParentTable, dependsOn,
-                List.of(), List.of());
-        }
-
-        /** A constraint that uses no object besides its table. */
-        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable)
-        {
-            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, local, validated, fromParentTable, List.of());
-        }
-
-        /** A constraint that the table defines itself and the database validated. */
-        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit)
-        {
-            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, true, true, false);
         }
     }
 

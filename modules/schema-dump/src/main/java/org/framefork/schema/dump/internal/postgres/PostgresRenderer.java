@@ -782,7 +782,8 @@ public final class PostgresRenderer
                 if (inheritedNotNull(column)) {
                     // Its NOT NULL comes from a parent, which INHERITS merges; stated here, it would be the child's own.
                     stated = new Column(column.name(), column.type(), column.collation(), column.identity(), column.generation(), false, column.defaultValue(),
-                        column.generationExpression(), column.comment(), column.identitySequence(), column.local(), null);
+                        column.generationExpression(), column.comment(), column.identitySequence(), column.local(), null, column.invisible(),
+                        column.autoIncrement(), column.onUpdate(), column.defaultExpression());
                 }
             }
             if (ofType == null) {
