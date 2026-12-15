@@ -1,7 +1,11 @@
 package org.framefork.schema.dump.internal.postgres;
 
+import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import org.framefork.schema.dump.CatalogOption;
 import org.framefork.schema.dump.DataType;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.ObjectName;
@@ -50,6 +54,22 @@ final class PostgresRows
     {
         String name = row.getString(prefix);
         return name == null ? null : new Identifier(name, row.getString(prefix + "_quoted"));
+    }
+
+    /** The options of a {@code text[]} column of {@code name=value} texts, such as {@code reloptions}, in their order; empty for null. */
+    static List<CatalogOption> options(ResultSet row, String column) throws SQLException
+    {
+        Array array = row.getArray(column);
+        if (array == null) {
+            return List.of();
+        }
+        List<CatalogOption> result = new ArrayList<>();
+        for (Object option : (Object[]) array.getArray()) {
+            String text = String.valueOf(option);
+            int at = text.indexOf('=');
+            result.add(at < 0 ? new CatalogOption(text, "") : new CatalogOption(text.substring(0, at), text.substring(at + 1)));
+        }
+        return result;
     }
 
     static DataType dataType(ResultSet row) throws SQLException

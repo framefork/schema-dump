@@ -98,7 +98,7 @@ final class PostgresTypeLoader
         """.formatted(PostgresRows.TYPE_COLUMNS, PostgresRows.ELEMENT_TYPE);
 
     private static final String CHECKS = """
-        SELECT contypid, conname, quote_ident(conname) AS conname_quoted, pg_get_constraintdef(oid) AS definition
+        SELECT contypid, conname, quote_ident(conname) AS conname_quoted, pg_get_constraintdef(oid) AS definition, convalidated
         FROM pg_constraint
         WHERE contypid = ANY (?) AND contype = 'c'
         ORDER BY contypid, conname
@@ -153,7 +153,7 @@ final class PostgresTypeLoader
             List<Column> attributes = columns.getOrDefault(type.relation(), List.of());
             result.add(type.composite()
                 ? new CompositeType(type.name(), attributes, type.comment(), type.dependency(), columnTypes.of(attributes))
-                : new EnumType(type.name(), labels.getOrDefault(type.oid(), List.of()), type.comment(), type.dependency()));
+                : new EnumType(type.name(), labels.getOrDefault(type.oid(), List.of()), type.comment(), type.dependency(), List.of()));
         }
         return result;
     }
@@ -179,7 +179,7 @@ final class PostgresTypeLoader
                 continue;
             }
             DataType subtype = Objects.requireNonNull(subtypes.get(range.subtype()), "the subtype of a range type");
-            result.add(new RangeType(range.name(), subtype, range.multirange(), multirangeSelected, range.arrayType(), range.comment(), !selected));
+            result.add(new RangeType(range.name(), subtype, range.multirange(), multirangeSelected, range.arrayType(), range.comment(), !selected, List.of()));
         }
         return result;
     }
@@ -220,7 +220,7 @@ final class PostgresTypeLoader
         }
 
         Map<Long, List<Domain.Check>> checks = catalog.byOid(CHECKS, loaded.values().stream().map(DomainRow::oid).toList(),
-            row -> new Domain.Check(Objects.requireNonNull(PostgresRows.identifier(row, "conname")), row.getString("definition")));
+            row -> new Domain.Check(Objects.requireNonNull(PostgresRows.identifier(row, "conname")), row.getString("definition"), row.getBoolean("convalidated")));
         List<Domain> result = new ArrayList<>();
         for (DomainRow row : loaded.values()) {
             Domain domain = row.domain();

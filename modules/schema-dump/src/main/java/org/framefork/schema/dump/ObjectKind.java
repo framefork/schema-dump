@@ -30,4 +30,22 @@ public enum ObjectKind
 
     /** A materialized view. */
     MATERIALIZED_VIEW,
+
+    /** A PostgreSQL extension, which creates its own objects. */
+    EXTENSION,
+
+    /** A PostgreSQL foreign-data wrapper, which the foreign servers use. */
+    FOREIGN_DATA_WRAPPER,
+
+    /** A PostgreSQL foreign server, which the foreign tables read from. */
+    FOREIGN_SERVER,
+
+    /** A trigger on a table or view. */
+    TRIGGER,
+
+    /** A PostgreSQL rule on a table or view. */
+    RULE,
+
+    /** A MySQL event: a statement that the event scheduler runs on a schedule. */
+    EVENT,
 }

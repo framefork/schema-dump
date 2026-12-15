@@ -8,30 +8,49 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.framefork.schema.dump.CodeMode;
+import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DatabaseObject;
 import org.framefork.schema.dump.DefinerMode;
+import org.framefork.schema.dump.DependencyLoadMode;
+import org.framefork.schema.dump.DependencyRenderMode;
+import org.framefork.schema.dump.Event;
+import org.framefork.schema.dump.Identifier;
+import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.LoadOptions;
 import org.framefork.schema.dump.ObjectKind;
+import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.RenderOptions;
+import org.framefork.schema.dump.RenderOrder;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaLoader;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Table;
+import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.framefork.schema.dump.View;
 import org.junit.jupiter.api.AfterAll;
@@ -41,6 +60,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.Container.ExecResult;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -75,9 +95,19 @@ abstract class MySqlGoldenSuite
         DEFAULTS_FIXTURES.put("reloaded", List.of("reloaded"));
         DEFAULTS_FIXTURES.put("reloaded-without-sql-mode", List.of("reloaded_without_sql_mode"));
         DEFAULTS_FIXTURES.put("extras", List.of("extras"));
+        DEFAULTS_FIXTURES.put("definers", List.of("definers"));
+        DEFAULTS_FIXTURES.put("zero-dates", List.of("zero_dates"));
+        DEFAULTS_FIXTURES.put("views-on-views", List.of("views_on_views"));
+        DEFAULTS_FIXTURES.put("table-facts", List.of("table_facts"));
     }
 
+    /** The account that the definer mode {@code REWRITE} writes in the golden files. */
+    private static final String REWRITTEN_DEFINER = "app@%";
+
     private MySQLContainer container;
+
+    /** An empty server of the same image, which the files of the source load into with the {@code mysql} client. */
+    private MySQLContainer target;
 
     /** The image to test, pinned to a patch version. */
     abstract String image();
@@ -98,14 +128,23 @@ abstract class MySqlGoldenSuite
         }
     }
 
+    /** The kinds that jooq-schema-snapshot loads. */
+    static final Set<ObjectKind> JOOQ_KINDS = EnumSet.of(ObjectKind.SCHEMA, ObjectKind.TYPE, ObjectKind.DOMAIN, ObjectKind.SEQUENCE, ObjectKind.TABLE, ObjectKind.FUNCTION,
+        ObjectKind.PROCEDURE, ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW);
+
     /**
      * The views and routines in the modes, with column annotations above every view, and otherwise the options that jooq-schema-snapshot renders its
      * snapshots with: annotations, no {@code AUTO_INCREMENT} counters and no definers, and its own message in the placeholder of a procedure.
      */
     static RenderOptions.Builder render(CodeMode views, CodeMode routines)
     {
-        return RenderOptions.builder().views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
-            .procedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
+        return RenderOptions.builder().order(RenderOrder.CANONICAL).fullAggregates(false).viewOptions(false).sequenceOptions(false).typedTables(false).notNullConstraints(false)
+            .foreignServerOptions(false).extensionVersions(false).sessionPreamble(false)
+            .separateConstraints(false).inheritedColumns(true).foreignTableOptions(false).systemObjects(true)
+            .owners(false).grants(false).rowLevelSecurity(false).sequenceValues(false).storedSqlModes(false).databaseStatements(false)
+            .dependencies(DependencyRenderMode.SKIP)
+            .views(views).routines(routines).columnAnnotations(true).annotations(true).stripAutoIncrement(true).definer(DefinerMode.STRIP)
+            .mysqlProcedurePlaceholderMessage("The jOOQ schema snapshot holds only the signature of this procedure");
     }
 
     /** Signatures of views and routines, with column annotations above every view. */
@@ -114,10 +153,13 @@ abstract class MySqlGoldenSuite
         return render(CodeMode.SIGNATURES, CodeMode.SIGNATURES);
     }
 
-    /** The schemas, with the load options of jooq-schema-snapshot: an object whose definition the user may not read is loaded with its signature. */
+    /**
+     * The schemas, with the load options of jooq-schema-snapshot: an object whose definition the user may not read is loaded with its signature, and the
+     * objects that only the views need are not loaded.
+     */
     static LoadOptions.Builder schemas(List<String> schemas)
     {
-        return LoadOptions.builder().schemas(schemas).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE);
+        return LoadOptions.builder().schemas(schemas).kinds(JOOQ_KINDS).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).dependencies(DependencyLoadMode.IGNORE);
     }
 
     static LoadOptions.Builder schemas(String... schemas)
@@ -152,7 +194,7 @@ abstract class MySqlGoldenSuite
             Case.of("app", "routines-none_views-full", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "routines-none_views-full_schema-app", schemas("app"), render(CodeMode.FULL, CodeMode.NONE)),
             Case.of("app", "views-full_strip-table-options", schemas(SCHEMAS), render(CodeMode.FULL, CodeMode.SIGNATURES).stripTableOptions(true)),
-            Case.of("app", "connection-database", LoadOptions.builder().unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE), signatures()),
+            Case.of("app", "connection-database", LoadOptions.builder().kinds(JOOQ_KINDS).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES), signatures()),
             Case.of("app", "schema-app-reporting", schemas("app_reporting"), signatures()),
             Case.of("app", "routines-none_excludes-flyway-and-app-reporting", schemas(SCHEMAS).excludes("app\\.flyway_schema_history", "app_reporting\\..*"),
                 render(CodeMode.SIGNATURES, CodeMode.NONE)),
@@ -166,7 +208,12 @@ abstract class MySqlGoldenSuite
             Case.of("reloaded", "defaults", schemas("reloaded"), signatures()),
             Case.of("reloaded-without-sql-mode", "defaults", schemas("reloaded_without_sql_mode"), signatures()),
             Case.of("extras", "routines-none_views-full", schemas("extras"), render(CodeMode.FULL, CodeMode.NONE)),
-            Case.of("extras", "routines-none_views-full_schemas-app-and-extras", schemas("app", "extras"), render(CodeMode.FULL, CodeMode.NONE))));
+            Case.of("extras", "routines-none_views-full_schemas-app-and-extras", schemas("app", "extras"), render(CodeMode.FULL, CodeMode.NONE)),
+            Case.of("definers", "routines-full_views-full", schemas("definers"), render(CodeMode.FULL, CodeMode.FULL)),
+            Case.of("definers", "schema-dump-defaults_definer-strip", LoadOptions.builder().schemas("definers"), RenderOptions.builder().definer(DefinerMode.STRIP)),
+            Case.of("definers", "schema-dump-defaults_definer-rewrite", LoadOptions.builder().schemas("definers"),
+                RenderOptions.builder().definer(DefinerMode.REWRITE, REWRITTEN_DEFINER)),
+            Case.of("definers", "schema-dump-defaults_without-stored-sql-modes", LoadOptions.builder().schemas("definers"), RenderOptions.builder().storedSqlModes(false))));
         for (Map.Entry<String, List<String>> fixture : DEFAULTS_FIXTURES.entrySet()) {
             cases.add(Case.of(fixture.getKey(), "schema-dump-defaults", LoadOptions.builder().schemas(fixture.getValue()), RenderOptions.builder()));
         }
@@ -185,14 +232,24 @@ abstract class MySqlGoldenSuite
         return List.of();
     }
 
+    /** A server of the image whose event scheduler is off, so the events of the fixtures and of the files never run. Not started. */
+    private MySQLContainer server()
+    {
+        MySQLContainer server = new MySQLContainer(DockerImageName.parse(image()).asCompatibleSubstituteFor("mysql"));
+        server.withTmpFs(Map.of("/var/lib/mysql", "rw"));
+        server.withLabel("purpose", "schema-dump-golden-test");
+        server.withCommand("--event-scheduler=OFF");
+        return server;
+    }
+
     @BeforeAll
     void startTheDatabaseWithTheFixtures() throws Exception
     {
-        container = new MySQLContainer(DockerImageName.parse(image()).asCompatibleSubstituteFor("mysql"));
+        container = server();
         container.withDatabaseName("app");
-        container.withTmpFs(Map.of("/var/lib/mysql", "rw"));
-        container.withLabel("purpose", "schema-dump-golden-test");
+        target = server();
         container.start();
+        target.start();
         try (Connection connection = root(); Statement statement = connection.createStatement()) {
             statement.execute("CREATE DATABASE `app_reporting`");
             load(statement, "schema");
@@ -219,11 +276,523 @@ abstract class MySqlGoldenSuite
             reload(statement, "reloaded", mysqldump);
             reload(statement, "reloaded_without_sql_mode", mysqldump.replace(", SQL_MODE='NO_AUTO_VALUE_ON_ZERO'", ""));
             load(statement, "extras");
+            load(statement, "definers");
+            load(statement, "zero-dates");
+            load(statement, "views-on-views");
+            load(statement, "table-facts");
             for (String fixture : extraFixtures()) {
                 load(statement, fixture);
             }
             statement.execute("CREATE USER '" + RESTRICTED_USER + "'@'%' IDENTIFIED BY '" + RESTRICTED_USER + "'");
             statement.execute("GRANT SELECT, EXECUTE ON `app`.* TO '" + RESTRICTED_USER + "'@'%'");
+            statement.execute("GRANT SELECT, SHOW VIEW ON `definers`.* TO '" + RESTRICTED_USER + "'@'%'");
+        }
+        // The accounts that the files name as definers, which a file does not create.
+        try (Connection connection = targetRoot(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE USER 'schema_dump_definer'@'localhost'");
+        }
+    }
+
+    @Test
+    void theEventSchedulerIsOffInBothServers() throws Exception
+    {
+        for (Connection connection : List.of(root(), targetRoot())) {
+            try (connection; Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT @@GLOBAL.event_scheduler")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("OFF");
+            }
+        }
+    }
+
+    /**
+     * Applies the file with the {@code mysql} client of the target, as root, and fails on its first error. The client takes no character set of its own:
+     * the file's {@code SET NAMES} decides how the server reads it.
+     */
+    private void applyToTarget(String name, String file) throws Exception
+    {
+        String path = "/tmp/" + name + ".sql";
+        target.copyFileToContainer(Transferable.of(file), path);
+        ExecResult result = target.execInContainer(StandardCharsets.UTF_8, "sh", "-c", "MYSQL_PWD=" + target.getPassword() + " mysql -uroot < " + path);
+        assertThat(result.getExitCode()).as("mysql < " + name + ":\n" + result.getStderr() + "\n" + result.getStdout()).isZero();
+    }
+
+    /** Drops every database of the target but MySQL's own, so the next file loads into an empty server. */
+    private void resetTarget() throws SQLException
+    {
+        try (Connection connection = targetRoot(); Statement statement = connection.createStatement()) {
+            List<String> databases = new ArrayList<>();
+            try (ResultSet rs = statement.executeQuery("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN " + SYSTEM_SCHEMAS)) {
+                while (rs.next()) {
+                    databases.add(rs.getString(1));
+                }
+            }
+            // A foreign key of another database does not stop the drop.
+            statement.execute("SET SESSION foreign_key_checks = 0");
+            for (String database : databases) {
+                statement.execute("DROP DATABASE `" + database.replace("`", "``") + "`");
+            }
+        }
+    }
+
+    private static final String SYSTEM_SCHEMAS = "('mysql', 'sys', 'information_schema', 'performance_schema')";
+
+    /**
+     * The file of every fixture, with all its schemas and the default options, loads with the {@code mysql} client into an empty server of the same image,
+     * which renders the same file and has the same catalog. A second render of the fixture gives the same file too.
+     */
+    @TestFactory
+    Stream<DynamicTest> everyFixtureLoadsIntoAnEmptyServerAndRendersTheSameFile()
+    {
+        DynamicTest listed = DynamicTest.dynamicTest("every other fixture is listed with its reason", () -> assertThat(extraFixtures())
+            .filteredOn(fixture -> !DEFAULTS_FIXTURES.containsKey(fixture)).allSatisfy(fixture -> assertThat(NOT_ROUND_TRIPPED).containsKey(fixture)));
+        return Stream.concat(Stream.of(listed), DEFAULTS_FIXTURES.entrySet().stream().map(fixture -> DynamicTest.dynamicTest(fixture.getKey(), () -> {
+            LoadOptions load = LoadOptions.builder().schemas(fixture.getValue()).build();
+            String rendered;
+            List<String> sourceCatalog;
+            try (Connection connection = root()) {
+                rendered = dump(connection, load, RenderOptions.defaults());
+                assertThat(dump(connection, load, RenderOptions.defaults())).as("a second render of " + fixture.getKey()).isEqualTo(rendered);
+                sourceCatalog = catalog(connection, fixture.getValue());
+            }
+            assertThat(rendered).as("the render of " + fixture.getKey()).isNotBlank();
+            resetTarget();
+            applyToTarget(fixture.getKey(), rendered);
+            try (Connection connection = targetRoot()) {
+                List<String> targetCatalog = catalog(connection, fixture.getValue());
+                if (VIEW_NULLABILITY_CHANGES.containsKey(fixture.getKey())) {
+                    // The exception stays as narrow as its reason: the catalogs differ, and only in whether columns of views may be null.
+                    assertThat(targetCatalog).as("the catalog of the loaded " + fixture.getKey()).isNotEqualTo(sourceCatalog);
+                    Set<String> views = sourceCatalog.stream().filter(line -> line.startsWith("view ")).map(line -> String.join(" | ", List.of(line.substring(5).split(" \\| ")).subList(0, 2)))
+                        .collect(Collectors.toSet());
+                    assertThat(withoutViewNullability(targetCatalog, views)).as("the catalog of the loaded " + fixture.getKey() + " but where " + VIEW_NULLABILITY_CHANGES.get(fixture.getKey()))
+                        .isEqualTo(withoutViewNullability(sourceCatalog, views));
+                } else {
+                    assertThat(targetCatalog).as("the catalog of the loaded " + fixture.getKey()).isEqualTo(sourceCatalog);
+                }
+                assertThat(dump(connection, load, RenderOptions.defaults())).as("the render of the loaded " + fixture.getKey()).isEqualTo(rendered);
+            }
+            // The comparison holds facts of every kind that the file states, so it does not pass on two empty lists.
+            Map<String, List<String>> kinds = Map.of("table ", List.of("CREATE TABLE "), "column ", List.of("CREATE TABLE ", " VIEW "), "constraint ", List.of("PRIMARY KEY", "CONSTRAINT "),
+                "index ", List.of("KEY "), "view ", List.of(" VIEW "), "routine ", List.of(" FUNCTION ", " PROCEDURE "), "trigger ", List.of(" TRIGGER "), "event ", List.of(" EVENT "));
+            for (Map.Entry<String, List<String>> kind : kinds.entrySet()) {
+                if (kind.getValue().stream().anyMatch(rendered::contains)) {
+                    assertThat(sourceCatalog).as("the " + kind.getKey() + "facts of " + fixture.getKey()).anyMatch(line -> line.startsWith(kind.getKey()));
+                }
+            }
+        })));
+    }
+
+    /**
+     * The fixtures that do not round-trip, each with the reason. Only an image that loads one, see {@link #extraFixtures()}, checks that it is listed. The
+     * {@code scripts} fixture exists on MySQL 9 only.
+     */
+    private static final Map<String, String> NOT_ROUND_TRIPPED = Map.of(
+        "scripts", "its function is written in JavaScript, which the routine mode full refuses to dump, see aJavaScriptRoutineCannotBeDumpedInFull");
+
+    /**
+     * The fixtures whose views the loaded database derives other nullable columns for, while it means the same, each with the reason. A file creates its
+     * views in the session's SQL mode, and MySQL keeps none of a view.
+     */
+    private static final Map<String, String> VIEW_NULLABILITY_CHANGES = Map.of(
+        "reloaded", "mysqldump created its views in the SQL mode NO_AUTO_VALUE_ON_ZERO, in which MySQL derives that a computed column may not be null");
+
+    /** The catalog lines with the nullability and default of the columns of the views, {@code schema | view}, left out. */
+    private static List<String> withoutViewNullability(List<String> catalog, Set<String> views)
+    {
+        return catalog.stream().map(line -> {
+            if (!line.startsWith("column ")) {
+                return line;
+            }
+            List<String> fields = new ArrayList<>(List.of(line.substring("column ".length()).split(" \\| ", -1)));
+            if (!views.contains(fields.get(0) + " | " + fields.get(1))) {
+                return line;
+            }
+            fields.set(5, "?");
+            fields.set(6, "?");
+            return "column " + String.join(" | ", fields);
+        }).toList();
+    }
+
+    /**
+     * What {@code information_schema} says of the schemas beyond what a file states, one line per fact, sorted: per schema its character set and
+     * collation; per table its engine, row format, collation, options and comment; per column its type, nullability, default, extra, character set,
+     * collation, generation and comment; per constraint its type, enforcement, check, referenced table, rules and columns; per index column its place,
+     * uniqueness, prefix, order, type, expression and visibility; per view its check option, security, definer and whether it is updatable; per routine,
+     * trigger and event its SQL mode and definer, a trigger's place among the triggers of its table, timing and event, and an event's schedule.
+     */
+    private static List<String> catalog(Connection connection, List<String> schemas) throws SQLException
+    {
+        String in = schemas.stream().map(schema -> "'" + schema.replace("'", "''") + "'").collect(Collectors.joining(", ", "(", ")"));
+        Map<String, String> queries = new LinkedHashMap<>();
+        queries.put("schema", "SELECT SCHEMA_NAME, DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN " + in);
+        queries.put("table", "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE, ROW_FORMAT, TABLE_COLLATION, CREATE_OPTIONS, TABLE_COMMENT FROM information_schema.TABLES"
+            + " WHERE TABLE_SCHEMA IN " + in);
+        queries.put("column", "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA, CHARACTER_SET_NAME, COLLATION_NAME,"
+            + " GENERATION_EXPRESSION, SRS_ID, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA IN " + in);
+        queries.put("constraint", "SELECT tc.TABLE_SCHEMA, tc.TABLE_NAME, tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, tc.ENFORCED, cc.CHECK_CLAUSE, rc.UNIQUE_CONSTRAINT_SCHEMA,"
+            + " rc.REFERENCED_TABLE_NAME, rc.UPDATE_RULE, rc.DELETE_RULE, (SELECT GROUP_CONCAT(CONCAT(k.COLUMN_NAME, '>', COALESCE(k.REFERENCED_COLUMN_NAME, '')) ORDER BY"
+            + " k.ORDINAL_POSITION) FROM information_schema.KEY_COLUMN_USAGE k WHERE k.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME"
+            + " AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME) FROM information_schema.TABLE_CONSTRAINTS tc"
+            + " LEFT JOIN information_schema.CHECK_CONSTRAINTS cc ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+            + " AND tc.CONSTRAINT_TYPE = 'CHECK'"
+            + " LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc ON rc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+            + " AND rc.TABLE_NAME = tc.TABLE_NAME WHERE tc.TABLE_SCHEMA IN " + in);
+        queries.put("index", "SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME, NON_UNIQUE, SUB_PART, COLLATION, INDEX_TYPE, EXPRESSION, IS_VISIBLE,"
+            + " INDEX_COMMENT FROM information_schema.STATISTICS WHERE TABLE_SCHEMA IN " + in);
+        queries.put("view", "SELECT TABLE_SCHEMA, TABLE_NAME, CHECK_OPTION, IS_UPDATABLE, SECURITY_TYPE, DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA IN " + in);
+        queries.put("routine", "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE, SQL_MODE, DEFINER, SECURITY_TYPE, IS_DETERMINISTIC, SQL_DATA_ACCESS, ROUTINE_COMMENT"
+            + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA IN " + in);
+        queries.put("trigger", "SELECT TRIGGER_SCHEMA, TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER, SQL_MODE, DEFINER"
+            + " FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA IN " + in);
+        queries.put("event", "SELECT EVENT_SCHEMA, EVENT_NAME, DEFINER, TIME_ZONE, SQL_MODE, EVENT_TYPE, EXECUTE_AT, INTERVAL_VALUE, INTERVAL_FIELD, STARTS, ENDS, STATUS,"
+            + " ON_COMPLETION, EVENT_COMMENT FROM information_schema.EVENTS WHERE EVENT_SCHEMA IN " + in);
+        List<String> lines = new ArrayList<>();
+        for (Map.Entry<String, String> query : queries.entrySet()) {
+            try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery(query.getValue())) {
+                int columns = rs.getMetaData().getColumnCount();
+                while (rs.next()) {
+                    List<String> values = new ArrayList<>();
+                    for (int i = 1; i <= columns; i++) {
+                        values.add(String.valueOf(rs.getString(i)));
+                    }
+                    lines.add(query.getKey() + " " + String.join(" | ", values));
+                }
+            }
+        }
+        lines.sort(null);
+        return lines;
+    }
+
+    /** Without the routines, a function that a view calls is a dependency object, which the file holds in full, but with the dependency mode skip. */
+    @Test
+    void aFunctionThatAViewCallsIsADependencyWithoutTheRoutines() throws Exception
+    {
+        try (Connection connection = root()) {
+            SchemaModel model = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).build());
+
+            assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.NONE).annotations(true).build()))
+                .contains("-- @not-generated\nUSE `app`;\nSET @saved_sql_mode = @@SESSION.sql_mode;", " FUNCTION `app`.`discount`(")
+                .doesNotContain(" PROCEDURE ");
+            assertThat(SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.NONE).dependencies(DependencyRenderMode.SKIP).build()))
+                .doesNotContain(" FUNCTION ");
+            assertThatThrownBy(() -> SchemaRenderer.render(model, RenderOptions.builder().routines(CodeMode.NONE).dependencies(DependencyRenderMode.FAIL).build()))
+                .isInstanceOf(SchemaRenderException.class)
+                .hasMessageContaining("the function app.discount, which the view app.order_labels needs");
+        }
+    }
+
+    /** What MySQL's {@code EXTRA} column says of a column that the model holds, each piece once. */
+    private static final Pattern EXTRA = Pattern.compile("(?i)auto_increment|DEFAULT_GENERATED|on update \\S+|STORED GENERATED|VIRTUAL GENERATED|INVISIBLE");
+
+    /**
+     * The columns, constraints and indexes of the tables of every fixture are what {@code information_schema} says, also as a user who sees only some
+     * schemas, and the facts that the fixtures were written for are there: invisible columns, the generated invisible primary key, generated columns,
+     * foreign key column lists, checks, and prefix and functional indexes.
+     */
+    @Test
+    void theTableFactsAreWhatInformationSchemaSays() throws Exception
+    {
+        List<String> schemas = DEFAULTS_FIXTURES.values().stream().flatMap(List::stream).distinct().toList();
+        String in = schemas.stream().map(schema -> "'" + schema + "'").collect(Collectors.joining(", ", "(", ")"));
+        try (Connection connection = root()) {
+            List<Table> tables = SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas).dependencies(DependencyLoadMode.IGNORE).build()).objects(Table.class);
+
+            assertThat(tables.stream().flatMap(table -> table.columns().stream().map(column -> String.join("|", table.name().toString(), column.name().name(),
+                column.type().sql(), String.valueOf(!column.notNull()), String.valueOf(column.defaultValue()), extra(column), String.valueOf(column.generationExpression()),
+                String.valueOf(column.comment()), String.valueOf(column.type().characterSet()), String.valueOf(column.type().collation())))).sorted().toList())
+                .isEqualTo(lines(connection, "SELECT CONCAT(c.TABLE_SCHEMA, '.', c.TABLE_NAME), c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE = 'YES', c.COLUMN_DEFAULT, c.EXTRA,"
+                    + " NULLIF(c.GENERATION_EXPRESSION, ''), NULLIF(c.COLUMN_COMMENT, ''), c.CHARACTER_SET_NAME, c.COLLATION_NAME FROM information_schema.COLUMNS c"
+                    + " JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'"
+                    + " WHERE c.TABLE_SCHEMA IN " + in, row -> {
+                        row.set(3, String.valueOf("1".equals(row.get(3))));
+                        Matcher pieces = EXTRA.matcher(row.get(5));
+                        List<String> found = new ArrayList<>();
+                        while (pieces.find()) {
+                            found.add(pieces.group().toLowerCase(Locale.ROOT));
+                        }
+                        row.set(5, found.stream().sorted().collect(Collectors.joining(" ")));
+                        if (found.contains("default_generated")) {
+                            row.set(4, withoutCatalogEscapes(row.get(4)));
+                        }
+                        row.set(6, withoutCatalogEscapes(row.get(6)));
+                    }));
+            assertThat(tables.stream().flatMap(table -> table.constraints().stream().map(constraint -> String.join("|", table.name().toString(), constraint.name().name(),
+                constraint.type().name(), constraint.columns().stream().map(Identifier::name).collect(Collectors.joining(",")), String.valueOf(constraint.referencedTable()),
+                constraint.referencedColumns().stream().map(Identifier::name).collect(Collectors.joining(",")),
+                constraint.type() == Table.ConstraintType.CHECK ? constraint.definition() : "-"))).sorted().toList())
+                .isEqualTo(lines(connection, "SELECT CONCAT(tc.TABLE_SCHEMA, '.', tc.TABLE_NAME), tc.CONSTRAINT_NAME, REPLACE(REPLACE(tc.CONSTRAINT_TYPE, 'PRIMARY KEY',"
+                    + " 'PRIMARY_KEY'), 'FOREIGN KEY', 'FOREIGN_KEY'), COALESCE((SELECT GROUP_CONCAT(k.COLUMN_NAME ORDER BY k.ORDINAL_POSITION) FROM"
+                    + " information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                    + " AND (k.REFERENCED_TABLE_NAME IS NULL) = (tc.CONSTRAINT_TYPE <> 'FOREIGN KEY')), ''),"
+                    + " (SELECT CONCAT(rc.UNIQUE_CONSTRAINT_SCHEMA, '.', rc.REFERENCED_TABLE_NAME) FROM information_schema.REFERENTIAL_CONSTRAINTS rc WHERE"
+                    + " rc.CONSTRAINT_SCHEMA = tc.TABLE_SCHEMA AND rc.TABLE_NAME = tc.TABLE_NAME AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME"
+                    + " AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'),"
+                    + " COALESCE((SELECT GROUP_CONCAT(k.REFERENCED_COLUMN_NAME ORDER BY k.ORDINAL_POSITION) FROM information_schema.KEY_COLUMN_USAGE k"
+                    + " WHERE k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'), ''),"
+                    + " COALESCE((SELECT CONCAT('CHECK (', cc.CHECK_CLAUSE, ')', IF(tc.ENFORCED = 'NO', ' NOT ENFORCED', '')) FROM information_schema.CHECK_CONSTRAINTS cc"
+                    + " WHERE cc.CONSTRAINT_SCHEMA = tc.TABLE_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE = 'CHECK'), '-')"
+                    + " FROM information_schema.TABLE_CONSTRAINTS tc WHERE tc.TABLE_SCHEMA IN " + in, row -> row.set(6, withoutCatalogEscapes(row.get(6)))));
+            assertThat(tables.stream().flatMap(table -> table.indexes().stream().map(index -> String.join("|", table.name().toString(), index.name().name(),
+                index.parts().stream().map(part -> (part.column() == null ? "(" + part.expression() + ")" : Objects.requireNonNull(part.column()).name()
+                    + (part.prefix() == null ? "" : "(" + part.prefix() + ")")) + (part.descending() ? " DESC" : "")).collect(Collectors.joining(",")),
+                String.valueOf(index.unique()), String.valueOf(index.method()), String.valueOf(index.visible()), String.valueOf(index.comment())))).sorted().toList())
+                .isEqualTo(lines(connection, "SELECT CONCAT(TABLE_SCHEMA, '.', TABLE_NAME), INDEX_NAME, GROUP_CONCAT(CONCAT(COALESCE(COLUMN_NAME, CONCAT('(', EXPRESSION, ')')),"
+                    + " IF(SUB_PART IS NULL OR INDEX_TYPE = 'SPATIAL', '', CONCAT('(', SUB_PART, ')')), IF(COLLATION = 'D', ' DESC', '')) ORDER BY SEQ_IN_INDEX), MIN(NON_UNIQUE) = 0, MIN(INDEX_TYPE),"
+                    + " MIN(IS_VISIBLE) = 'YES', NULLIF(MIN(INDEX_COMMENT), '') FROM information_schema.STATISTICS WHERE TABLE_SCHEMA IN " + in
+                    + " GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME", row -> {
+                        row.set(2, withoutCatalogEscapes(row.get(2)));
+                        row.set(3, String.valueOf("1".equals(row.get(3))));
+                        row.set(5, String.valueOf("1".equals(row.get(5))));
+                    }));
+
+            tables.forEach(MySqlGoldenSuite::assertFactsInShowCreateTable);
+
+            Map<String, Table> byName = tables.stream().collect(Collectors.toMap(table -> table.name().toString(), table -> table));
+            Table child = byName.get("table_facts.child");
+            assertThat(child.constraints()).extracting(constraint -> constraint.name().name() + " " + constraint.type() + " " + names(constraint.columns()) + " "
+                    + constraint.referencedTable() + " " + names(constraint.referencedColumns()))
+                .containsExactly("PRIMARY PRIMARY_KEY id null ", "sn_fk UNIQUE p,q null ", "child_xyz FOREIGN_KEY z,y,x table_facts.parent a,b,c",
+                    "sn_fk FOREIGN_KEY p table_facts.parent id", "child_note_quotes CHECK  null ");
+            assertThat(child.constraints().getLast().definition()).isEqualTo("CHECK ((`note` <> _utf8mb4'it\\'s a \\\\ \"test\"')) NOT ENFORCED");
+            Map<String, Column> childColumns = child.columns().stream().collect(Collectors.toMap(column -> column.name().name(), column -> column));
+            assertThat(childColumns.get("tag").defaultValue()).isEqualTo("concat(_utf8mb4'a',_utf8mb4'b\\'c',_utf8mb4'd\\\\e')");
+            assertThat(childColumns.get("note").defaultValue()).isEqualTo("it's");
+            assertThat(child.indexes()).extracting(Index::definition).contains("SPATIAL KEY `child_g` (`g`)", "FULLTEXT KEY `child_body` (`body`)",
+                "KEY `child_note_desc` (`note` DESC,`id`)", "KEY `child_hidden` (`q`)");
+            assertThat(child.indexes()).filteredOn(index -> index.name().name().equals("child_hidden")).singleElement()
+                .satisfies(index -> assertThat(index.visible()).isFalse());
+            Table notes = byName.get("app_reporting.notes");
+            assertThat(notes.columns().getFirst()).satisfies(column -> assertThat(column.name().name()).isEqualTo("my_row_id"))
+                .satisfies(column -> assertThat(column.invisible()).isTrue()).satisfies(column -> assertThat(column.autoIncrement()).isTrue());
+            assertThat(notes.constraints()).singleElement().satisfies(constraint -> assertThat(constraint.columns()).extracting(Identifier::name).containsExactly("my_row_id"));
+            Map<String, Column> events = byName.get("app.events").columns().stream().collect(Collectors.toMap(column -> column.name().name(), column -> column));
+            assertThat(events.get("seq")).satisfies(column -> assertThat(column.invisible() && column.autoIncrement()).isTrue());
+            assertThat(events.get("name_length")).satisfies(column -> assertThat(column.generation()).isEqualTo(Column.Generation.STORED))
+                .satisfies(column -> assertThat(column.invisible()).isTrue());
+            assertThat(events.get("name_lower").generation()).isEqualTo(Column.Generation.VIRTUAL);
+            assertThat(events.get("path")).satisfies(column -> assertThat(column.defaultExpression()).isTrue());
+            Table orders = byName.get("app.orders");
+            assertThat(orders.columns()).filteredOn(column -> column.name().name().equals("updated_at")).singleElement()
+                .satisfies(column -> assertThat(column.onUpdate()).isEqualTo("CURRENT_TIMESTAMP(3)"));
+            assertThat(orders.constraints()).filteredOn(constraint -> constraint.name().name().equals("orders_customer")).singleElement()
+                .satisfies(constraint -> assertThat(constraint.columns()).extracting(Identifier::name).containsExactly("customer_id"))
+                .satisfies(constraint -> assertThat(String.valueOf(constraint.referencedTable())).isEqualTo("app.customers"))
+                .satisfies(constraint -> assertThat(constraint.referencedColumns()).extracting(Identifier::name).containsExactly("id"));
+            assertThat(orders.indexes()).filteredOn(index -> index.name().name().equals("orders_note_prefix")).singleElement()
+                .satisfies(index -> assertThat(index.parts()).singleElement().satisfies(part -> assertThat(part.prefix()).isEqualTo(20)))
+                .satisfies(index -> assertThat(index.definition()).isEqualTo("KEY `orders_note_prefix` (`note`(20))"));
+            assertThat(orders.indexes()).filteredOn(index -> index.name().name().equals("orders_note_lower")).singleElement()
+                .satisfies(index -> assertThat(index.parts()).singleElement().satisfies(part -> assertThat(part.expression()).isEqualTo("lower(`note`)")));
+            assertThat(byName.get("app.order_items").constraints()).filteredOn(constraint -> constraint.type() == Table.ConstraintType.CHECK).singleElement()
+                .satisfies(constraint -> assertThat(constraint.definition()).isEqualTo("CHECK ((`quantity` > 0))"));
+            assertThat(byName.get("app.order_items").columns()).filteredOn(column -> column.name().name().equals("total")).singleElement()
+                .satisfies(column -> assertThat(column.generationExpression()).isEqualTo("(`quantity` * `unit_price`)"));
+        }
+        try (Connection connection = restricted()) {
+            List<Table> tables = SchemaLoader.load(connection, schemas("app").build()).objects(Table.class);
+            assertThat(tables).isNotEmpty().allSatisfy(table -> assertThat(table.columns()).isNotEmpty());
+        }
+    }
+
+    /** The text that {@code information_schema} keeps of an expression, with its escapes of quotes and backslashes undone. */
+    private static String withoutCatalogEscapes(String text)
+    {
+        return text.replaceAll("\\\\(.)", "$1");
+    }
+
+    private static String names(List<Identifier> identifiers)
+    {
+        return identifiers.stream().map(Identifier::name).collect(Collectors.joining(","));
+    }
+
+    /** Each fact of the table's columns, constraints and indexes is written in its {@code SHOW CREATE TABLE} statement as the model says. */
+    private static void assertFactsInShowCreateTable(Table table)
+    {
+        String create = Objects.requireNonNull(table.showCreate());
+        for (Column column : table.columns()) {
+            String line = create.lines().filter(each -> each.startsWith("  " + column.name().sql() + " ")).findFirst().orElse("");
+            assertThat(line).as(table.name() + " " + column.name()).isNotEmpty();
+            if (column.defaultExpression() && column.defaultValue() != null && !Objects.requireNonNull(column.defaultValue()).startsWith("CURRENT_TIMESTAMP")) {
+                assertThat(line).as(table.name() + " " + column.name()).contains("DEFAULT (" + column.defaultValue() + ")");
+            }
+            if (column.generationExpression() != null) {
+                assertThat(line).as(table.name() + " " + column.name()).contains("GENERATED ALWAYS AS (" + column.generationExpression() + ")");
+            }
+            // The comment is the last part of the line, and may hold any text.
+            String withoutComment = line.contains(" COMMENT '") ? line.substring(0, line.indexOf(" COMMENT '")) : line;
+            assertThat(withoutComment.contains(" INVISIBLE")).as(table.name() + " " + column.name() + " invisible").isEqualTo(column.invisible());
+            assertThat(withoutComment.contains(" AUTO_INCREMENT")).as(table.name() + " " + column.name() + " auto increment").isEqualTo(column.autoIncrement());
+            if (column.onUpdate() != null) {
+                assertThat(line).as(table.name() + " " + column.name()).contains(" ON UPDATE " + column.onUpdate());
+            }
+        }
+        for (Table.Constraint constraint : table.constraints()) {
+            String expected = switch (constraint.type()) {
+                case PRIMARY_KEY, UNIQUE -> {
+                    // The index of the key states its prefixes and expressions, which the constraint's columns leave out.
+                    Index index = table.indexes().stream().filter(each -> each.name().equals(constraint.index())).findFirst().orElseThrow();
+                    assertThat(index.parts().stream().map(Index.Part::column).filter(Objects::nonNull).toList()).as(table.name() + " " + constraint.name())
+                        .isEqualTo(constraint.columns());
+                    yield index.definition();
+                }
+                case FOREIGN_KEY -> {
+                    ObjectName referenced = Objects.requireNonNull(constraint.referencedTable());
+                    yield "CONSTRAINT " + constraint.name().sql() + " FOREIGN KEY " + constraint.columns().stream().map(Identifier::sql).collect(Collectors.joining(", ", "(", ")"))
+                        + " REFERENCES " + (referenced.schema().equals(table.name().schema()) ? referenced.quotedName() : referenced.sql()) + " "
+                        + constraint.referencedColumns().stream().map(Identifier::sql).collect(Collectors.joining(", ", "(", ")"));
+                }
+                default -> "CONSTRAINT " + constraint.name().sql() + " " + constraint.definition().replace(" NOT ENFORCED", "");
+            };
+            assertThat(create).as(table.name() + " " + constraint.name()).contains(expected);
+        }
+        for (Index index : table.indexes()) {
+            assertThat(create).as(table.name() + " " + index.name()).contains("  " + index.definition());
+        }
+    }
+
+    /** The pieces of MySQL's {@code EXTRA} that the column's facts stand for, sorted. */
+    private static String extra(Column column)
+    {
+        List<String> pieces = new ArrayList<>();
+        if (column.autoIncrement()) {
+            pieces.add("auto_increment");
+        }
+        if (column.defaultExpression()) {
+            pieces.add("default_generated");
+        }
+        if (column.onUpdate() != null) {
+            pieces.add(("on update " + column.onUpdate()).toLowerCase(Locale.ROOT));
+        }
+        if (column.generation() != Column.Generation.NONE) {
+            pieces.add(column.generation().name().toLowerCase(Locale.ROOT) + " generated");
+        }
+        if (column.invisible()) {
+            pieces.add("invisible");
+        }
+        return pieces.stream().sorted().collect(Collectors.joining(" "));
+    }
+
+    /** The rows of the query, each column as text joined with {@code |}, after the change, sorted. */
+    private static List<String> lines(Connection connection, String sql, Consumer<List<String>> change) throws SQLException
+    {
+        List<String> result = new ArrayList<>();
+        try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery(sql)) {
+            int columns = rs.getMetaData().getColumnCount();
+            while (rs.next()) {
+                List<String> row = new ArrayList<>();
+                for (int i = 1; i <= columns; i++) {
+                    row.add(String.valueOf(rs.getString(i)));
+                }
+                change.accept(row);
+                result.add(String.join("|", row));
+            }
+        }
+        result.sort(null);
+        return result;
+    }
+
+    /** The dependency mode fail names the table of another schema that a view of the extras fixture reads, with the edge to it. */
+    @Test
+    void theDependencyModeFailNamesTheTableThatAViewOfAnotherSchemaReads() throws Exception
+    {
+        try (Connection connection = root()) {
+            SchemaModel model = SchemaLoader.load(connection, LoadOptions.builder().schemas("extras").build());
+
+            assertThat(model.objects(Table.class)).filteredOn(DatabaseObject::dependency).extracting(table -> table.name().toString()).containsExactly("app.order_items");
+            assertThatThrownBy(() -> SchemaRenderer.render(model, RenderOptions.builder().dependencies(DependencyRenderMode.FAIL).build()))
+                .isInstanceOf(SchemaRenderException.class)
+                .hasMessageContaining("the table app.order_items, which the view extras.expensive needs")
+                .satisfies(e -> assertThat(((SchemaRenderException) e).missingDependencies()).singleElement()
+                    .satisfies(edge -> assertThat(edge.object().name().toString()).isEqualTo("extras.expensive"))
+                    .satisfies(edge -> assertThat(edge.reference().name().toString()).isEqualTo("app.order_items")));
+            assertThat(SchemaRenderer.render(model, RenderOptions.builder().dependencies(DependencyRenderMode.SKIP).build())).doesNotContain("CREATE TABLE `app`.`order_items`");
+        }
+    }
+
+    /**
+     * A fixture's model renders as two files, the first without the triggers and the second with only them, which load in that order with the
+     * {@code mysql} client into an empty server: it has the catalog of the source, and renders as the source does in one file.
+     */
+    @TestFactory
+    Stream<DynamicTest> theTriggersLoadFromAFileOfTheirOwnAfterTheRest()
+    {
+        return Stream.of("definers", "extras").map(fixture -> DynamicTest.dynamicTest(fixture, () -> {
+            List<String> schemas = DEFAULTS_FIXTURES.get(fixture);
+            LoadOptions load = LoadOptions.builder().schemas(schemas).build();
+            SchemaModel model;
+            List<String> sourceCatalog;
+            try (Connection connection = root()) {
+                model = SchemaLoader.load(connection, load);
+                sourceCatalog = catalog(connection, schemas);
+            }
+            List<DatabaseObject> triggers = model.objects().stream().filter(Trigger.class::isInstance).toList();
+            assertThat(triggers).as("the triggers of " + fixture).isNotEmpty();
+            String rest = SchemaRenderer.render(new SchemaModel(model.dialect(), model.schemas(), model.objects().stream().filter(object -> !(object instanceof Trigger)).toList()),
+                RenderOptions.defaults());
+            String onlyTriggers = SchemaRenderer.render(new SchemaModel(model.dialect(), model.schemas(), triggers), RenderOptions.defaults());
+
+            resetTarget();
+            applyToTarget(fixture + "-rest", rest);
+            applyToTarget(fixture + "-triggers", onlyTriggers);
+            try (Connection connection = targetRoot()) {
+                assertThat(catalog(connection, schemas)).as("the catalog of " + fixture + " loaded from two files").isEqualTo(sourceCatalog);
+                assertThat(dump(connection, load, RenderOptions.defaults())).as("the render of " + fixture + " loaded from two files")
+                    .isEqualTo(SchemaRenderer.render(model, RenderOptions.defaults()));
+            }
+        }));
+    }
+
+    /** Root on the target, without a current database, which {@link #resetTarget()} drops. */
+    private Connection targetRoot() throws SQLException
+    {
+        return DriverManager.getConnection("jdbc:mysql://" + target.getHost() + ":" + target.getMappedPort(3306) + "/", "root", target.getPassword());
+    }
+
+    /**
+     * A user without the {@code TRIGGER} and {@code EVENT} privileges loads a schema with triggers and an event: MySQL shows it none of them, so the model
+     * has none, and the loader warns that it cannot confirm the privileges.
+     */
+    @Test
+    void aUserWithoutTheTriggerAndEventPrivilegesLoadsWithoutThemAndAWarning() throws Exception
+    {
+        List<String> warnings = new ArrayList<>();
+        Handler handler = new Handler()
+        {
+            @Override
+            public void publish(LogRecord record)
+            {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    warnings.add(record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush()
+            {
+            }
+
+            @Override
+            public void close()
+            {
+            }
+        };
+        Logger logger = Logger.getLogger("org.framefork.schema.dump.internal.mysql.MySqlLoader");
+        logger.addHandler(handler);
+        try (Connection connection = restricted(); Connection root = root()) {
+            SchemaModel restricted = SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
+            assertThat(restricted.objects(Table.class)).isNotEmpty();
+            assertThat(restricted.objects()).noneMatch(object -> object instanceof Trigger || object instanceof Event);
+            assertThat(warnings).anyMatch(warning -> warning.contains("the TRIGGER privilege on the schema definers"))
+                .anyMatch(warning -> warning.contains("the EVENT privilege on the schema definers"))
+                .anyMatch(warning -> warning.contains("the global SELECT privilege"));
+
+            warnings.clear();
+            SchemaModel full = SchemaLoader.load(root, LoadOptions.builder().schemas("definers").build());
+            assertThat(full.objects(Trigger.class)).hasSize(3);
+            assertThat(full.objects(Event.class)).hasSize(2);
+            assertThat(warnings).isEmpty();
+        } finally {
+            logger.removeHandler(handler);
         }
     }
 
@@ -232,6 +801,9 @@ abstract class MySqlGoldenSuite
     {
         if (container != null) {
             container.stop();
+        }
+        if (target != null) {
+            target.stop();
         }
     }
 
@@ -263,7 +835,7 @@ abstract class MySqlGoldenSuite
             assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app").build()))
                 .isInstanceOf(SQLException.class)
                 .hasMessage("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in parentheses, leave"
-                    + " the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signature");
+                    + " the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures");
         }
     }
 
@@ -283,8 +855,8 @@ abstract class MySqlGoldenSuite
     void theKindsSelectWhatTheLoaderReads() throws Exception
     {
         try (Connection connection = root()) {
-            SchemaModel views = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.VIEW).build());
-            SchemaModel functions = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.FUNCTION).build());
+            SchemaModel views = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.VIEW).dependencies(DependencyLoadMode.IGNORE).build());
+            SchemaModel functions = SchemaLoader.load(connection, LoadOptions.builder().schemas(SCHEMAS).kinds(ObjectKind.FUNCTION).dependencies(DependencyLoadMode.IGNORE).build());
 
             assertThat(views.objects()).isNotEmpty().allSatisfy(object -> assertThat(object).isInstanceOf(View.class));
             assertThat(functions.objects()).filteredOn(object -> !object.dependency()).isNotEmpty().allSatisfy(object -> assertThat(object).isInstanceOf(Routine.class))
@@ -319,7 +891,7 @@ abstract class MySqlGoldenSuite
     {
         try (Connection connection = DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER)) {
             assertThatThrownBy(() -> dump(connection, schemas("app").build(), render(CodeMode.SIGNATURES, CodeMode.FULL).build()))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("MySQL does not show this user the body of app.")
                 .hasMessageContaining("SHOW_ROUTINE");
         }
@@ -330,7 +902,7 @@ abstract class MySqlGoldenSuite
     {
         try (Connection connection = DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER)) {
             assertThatThrownBy(() -> dump(connection, schemas("app").build(), render(CodeMode.FULL, CodeMode.SIGNATURES).build()))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(SchemaRenderException.class)
                 .hasMessageContaining("MySQL does not show this user the definition of the view app.")
                 .hasMessageContaining("SHOW VIEW");
         }

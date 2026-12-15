@@ -1,7 +1,13 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS public;
 COMMENT ON SCHEMA public IS 'standard public schema';
+
+CREATE SEQUENCE public.thing_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
 
 CREATE TYPE public.mood AS ENUM ('a');
 
@@ -10,13 +16,13 @@ CREATE TYPE public.pair AS (
   m public.mood
 );
 
-CREATE SEQUENCE public.thing_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;
-
 CREATE TABLE public.thing (
   id integer NOT NULL DEFAULT nextval('thing_id_seq'::regclass),
   m public.mood,
   CONSTRAINT thing_pkey PRIMARY KEY (id)
 );
+
+ALTER SEQUENCE public.thing_id_seq OWNED BY public.thing.id;
 
 CREATE FUNCTION app.body(a public.mood, b public.pair, e public.thing) RETURNS public.mood
  LANGUAGE plpgsql

@@ -1,6 +1,15 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
+
+CREATE SEQUENCE app.numbers AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
+COMMENT ON SEQUENCE app.numbers IS 'of the sequence';
+
+CREATE SEQUENCE app.touch AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
 CREATE TYPE app.numbers AS ENUM ('a');
 COMMENT ON TYPE app.numbers IS 'of the enum';
@@ -12,11 +21,6 @@ COMMENT ON TYPE app.pair IS 'of the type, not the function';
 
 CREATE TYPE app.span AS RANGE (SUBTYPE = double precision, MULTIRANGE_TYPE_NAME = app.span_multirange);
 COMMENT ON TYPE app.span IS 'the range type';
-
-CREATE SEQUENCE app.numbers AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
-COMMENT ON SEQUENCE app.numbers IS 'of the sequence';
-
-CREATE SEQUENCE app.touch AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
 CREATE TABLE app.no_comment (
   id integer

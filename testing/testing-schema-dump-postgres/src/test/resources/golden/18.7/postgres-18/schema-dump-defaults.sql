@@ -1,6 +1,13 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
+
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA extensions;
 
 CREATE TABLE app.customer (
   id integer NOT NULL,
@@ -9,16 +16,14 @@ CREATE TABLE app.customer (
 
 CREATE TABLE app.not_enforced (
   total integer,
-  customer_id integer,
-  CONSTRAINT not_enforced_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id) NOT ENFORCED,
-  CONSTRAINT not_enforced_total CHECK ((total < 11)) NOT ENFORCED
+  customer_id integer
 );
 
 CREATE TABLE app.not_null_constraints (
-  a integer NOT NULL,
-  b integer NOT NULL,
-  c integer NOT NULL,
-  d integer NOT NULL
+  a integer CONSTRAINT a_not_null NOT NULL,
+  b integer CONSTRAINT b_not_null NOT NULL NO INHERIT,
+  c integer CONSTRAINT c_not_null NOT NULL,
+  d integer
 );
 
 CREATE TABLE app.period_key (
@@ -29,8 +34,7 @@ CREATE TABLE app.period_key (
 
 CREATE TABLE app.period_user (
   key_id integer,
-  period tstzrange,
-  CONSTRAINT period_user_fk FOREIGN KEY (key_id, PERIOD period) REFERENCES app.period_key(id, PERIOD period)
+  period tstzrange
 );
 
 CREATE TABLE app.temporal (
@@ -44,8 +48,7 @@ CREATE TABLE app.temporal (
 CREATE TABLE app.temporal_user (
   id integer,
   valid tstzrange,
-  temporal_id integer,
-  CONSTRAINT temporal_fk FOREIGN KEY (temporal_id, PERIOD valid) REFERENCES app.temporal(id, PERIOD valid)
+  temporal_id integer
 );
 
 CREATE TABLE app.uuids (
@@ -59,3 +62,13 @@ CREATE TABLE app.virtual (
   c text GENERATED ALWAYS AS (('x'::text || (a)::text)) VIRTUAL,
   d integer GENERATED ALWAYS AS ((a + 2)) VIRTUAL
 );
+
+ALTER TABLE app.not_enforced ADD CONSTRAINT not_enforced_total CHECK ((total < 11)) NOT ENFORCED;
+
+ALTER TABLE app.not_null_constraints ADD CONSTRAINT d_not_null NOT NULL d NOT VALID;
+
+ALTER TABLE app.not_enforced ADD CONSTRAINT not_enforced_customer FOREIGN KEY (customer_id) REFERENCES app.customer(id) NOT ENFORCED;
+
+ALTER TABLE app.period_user ADD CONSTRAINT period_user_fk FOREIGN KEY (key_id, PERIOD period) REFERENCES app.period_key(id, PERIOD period);
+
+ALTER TABLE app.temporal_user ADD CONSTRAINT temporal_fk FOREIGN KEY (temporal_id, PERIOD valid) REFERENCES app.temporal(id, PERIOD valid);

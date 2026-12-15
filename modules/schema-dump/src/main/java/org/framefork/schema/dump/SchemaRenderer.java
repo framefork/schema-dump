@@ -13,8 +13,8 @@ import org.framefork.schema.dump.internal.postgres.PostgresRenderer;
  * options give the same bytes.
  *
  * <p>The file holds one statement per object, with the comment lines above it that carry what SQL cannot state, see
- * {@link org.framefork.schema.dump.format.Annotations}. The objects come by kind (schemas, types, domains, sequences, tables, functions, procedures,
- * views, materialized views), then by schema, then by name, in Unicode code point order. A blank line separates them, and a line break ends the file.
+ * {@link org.framefork.schema.dump.format.Annotations}. The objects come in the {@link RenderOrder} of {@link RenderOptions#order()}. A blank line separates
+ * them, and a line break ends the file.
  *
  * <p>A PostgreSQL sequence that a serial column names, {@code <table>_<column>_seq}, is in the file only when every table and view of the model with such a
  * column is a selected one that the file holds; otherwise the file leaves it out, as it goes with its column.
@@ -29,9 +29,11 @@ public final class SchemaRenderer
     /**
      * The file's content, or the empty string when the model holds nothing to render.
      *
-     * @throws IllegalArgumentException when the options and the model do not make a file, such as the view mode {@link CodeMode#FULL} for a view whose
-     *     definition the model does not hold, or the view mode {@link CodeMode#SIGNATURES} for a MySQL view without column annotations; the message says
-     *     which object and what to change
+     * @throws SchemaRenderException when the options and the model do not make a file, such as the view mode {@link CodeMode#FULL} for a view whose
+     *     definition the model does not hold, the view mode {@link CodeMode#SIGNATURES} for a MySQL view without column annotations, the dependency mode
+     *     {@link DependencyRenderMode#FAIL} when a rendered object needs a dependency object, or the order {@link RenderOrder#LOAD} when the objects of the
+     *     file need each other in a cycle; the message says which object and what to change, and {@link SchemaRenderException#missingDependencies()} holds
+     *     the edges that are not satisfied
      */
     public static String render(SchemaModel model, RenderOptions options)
     {

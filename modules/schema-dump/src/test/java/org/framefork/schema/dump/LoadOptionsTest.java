@@ -21,7 +21,7 @@ class LoadOptionsTest
         assertThat(options.unreadableDefinitions()).isEqualTo(UnreadableDefinitionMode.FAIL);
         assertThat(options.dependencies()).isEqualTo(DependencyLoadMode.LOAD);
         assertThat(options).hasToString("LoadOptions[schemas=[], includes=[], excludes=[], extensionObjects=false, kinds=[SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION,"
-            + " PROCEDURE, VIEW, MATERIALIZED_VIEW], unreadableDefinitions=FAIL, dependencies=LOAD]");
+            + " PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, TRIGGER, RULE, EVENT], unreadableDefinitions=FAIL, dependencies=LOAD]");
     }
 
     @Test
@@ -49,10 +49,10 @@ class LoadOptionsTest
         assertThat(LoadOptions.builder().schemas("app").extensionObjects(true).build()).isEqualTo(LoadOptions.builder().schemas("app").extensionObjects(true).build())
             .hasSameHashCodeAs(LoadOptions.builder().schemas("app").extensionObjects(true).build())
             .isNotEqualTo(LoadOptions.builder().schemas("app").build());
-        assertThat(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).dependencies(DependencyLoadMode.IGNORE).build())
-            .isEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).dependencies(DependencyLoadMode.IGNORE).build())
+        assertThat(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).dependencies(DependencyLoadMode.IGNORE).build())
+            .isEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).dependencies(DependencyLoadMode.IGNORE).build())
             .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).build())
-            .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURE).build());
+            .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
     }
 
     @Test

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
+import java.util.Set;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DataType;
@@ -16,6 +17,7 @@ import org.framefork.schema.dump.RenderOptions;
 import org.framefork.schema.dump.Routine;
 import org.framefork.schema.dump.Schema;
 import org.framefork.schema.dump.SchemaModel;
+import org.framefork.schema.dump.SchemaRenderException;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.View;
 import org.jspecify.annotations.Nullable;
@@ -133,6 +135,8 @@ class MySqlRendererTest
         assertThat(MySqlTableOptions.of(merge)).containsExactly(new Table.Option("ENGINE", "MRG_MyISAM"), new Table.Option("DEFAULT CHARSET", "utf8mb4"),
             new Table.Option("INSERT_METHOD", "LAST"), new Table.Option("UNION", "(`a`,`b c`)"));
         assertThat(MySqlRenderer.stripTableOptions(merge)).isEqualTo("CREATE TABLE `t` (\n  `id` int NOT NULL\n) INSERT_METHOD=LAST UNION=(`a`,`b c`)");
+        assertThat(MySqlRenderer.stripTableOptions("CREATE TABLE `t` (\n  `id` int NOT NULL\n) ENGINE=InnoDB STATS_SAMPLE_PAGES=8 COMMENT='x'", Set.of("STATS_SAMPLE_PAGES")))
+            .isEqualTo("CREATE TABLE `t` (\n  `id` int NOT NULL\n) ENGINE=InnoDB COMMENT='x'");
 
         String directories = "CREATE TABLE `t` (\n  `id` int NOT NULL\n) ENGINE=InnoDB DATA DIRECTORY='/data/x' INDEX DIRECTORY='/index/x' /*!80016 ENCRYPTION='N' */";
         assertThat(MySqlTableOptions.of(directories)).containsExactly(new Table.Option("ENGINE", "InnoDB"), new Table.Option("DATA DIRECTORY", "'/data/x'"),
@@ -154,7 +158,8 @@ class MySqlRendererTest
             null, 0, null, null, null, null, null, null, false, List.of(), "SQL", null);
         SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(schema("app", "utf8mb4_0900_ai_ci"), view, procedure, function, table));
 
-        assertThat(MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).columnAnnotations(true).stripTableOptions(true).build()))
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).columnAnnotations(true).stripTableOptions(true)
+            .sessionPreamble(false).databaseStatements(false).build()))
             .isEqualTo("""
                 CREATE TABLE `app`.`orders` (
                   `id` int NOT NULL AUTO_INCREMENT
@@ -185,7 +190,7 @@ class MySqlRendererTest
         SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
         assertThatThrownBy(() -> MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).build()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("The view mode signatures needs the column annotations of every MySQL view, which state its column types, and the options leave them out above"
                 + " app.totals. Annotate every view, or use the view mode full or none");
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.NONE).build())).isEmpty();
@@ -199,11 +204,11 @@ class MySqlRendererTest
             "SQL", null);
 
         assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view)), RenderOptions.builder().views(CodeMode.FULL).build()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessageContaining("the definition of the view app.totals")
             .hasMessageContaining("SHOW VIEW");
         assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(procedure)), RenderOptions.builder().routines(CodeMode.FULL).build()))
-            .isInstanceOf(IllegalArgumentException.class)
+            .isInstanceOf(SchemaRenderException.class)
             .hasMessage("MySQL does not show this user the body of app.reset, which the routine mode full dumps. Grant the user the SHOW_ROUTINE privilege, or use the mode signatures");
     }
 
@@ -214,10 +219,22 @@ class MySqlRendererTest
             false, List.of(), "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `totals` AS select `t`.`id` AS `id` from `t`", "root@%");
         SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
-        assertThat(MySqlRenderer.render(model, RenderOptions.builder().definer(DefinerMode.STRIP).build()))
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().definer(DefinerMode.STRIP).sessionPreamble(false).databaseStatements(false).build()))
             .isEqualTo("CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;\n");
-        assertThat(MySqlRenderer.render(model, RenderOptions.defaults()))
-            .isEqualTo("CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;\n");
+        assertThat(MySqlRenderer.render(model, RenderOptions.defaults())).isEqualTo("""
+            SET NAMES utf8mb4;
+            SET FOREIGN_KEY_CHECKS = 0;
+            SET @session_sql_mode = @@SESSION.sql_mode;
+            SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+
+            USE `app`;
+            SET SESSION sql_mode = @session_sql_mode;
+            CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;
+            SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';
+
+            SET FOREIGN_KEY_CHECKS = 1;
+            SET SESSION sql_mode = @session_sql_mode;
+            """);
     }
 
     @Test
@@ -231,7 +248,7 @@ class MySqlRendererTest
 
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build()))
             .contains(") ENGINE=InnoDB;", "SET MESSAGE_TEXT = 'body not dumped';");
-        assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).stripAutoIncrement(false).procedurePlaceholderMessage("it's gone").build()))
+        assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).stripAutoIncrement(false).mysqlProcedurePlaceholderMessage("it's gone").build()))
             .contains(") ENGINE=InnoDB AUTO_INCREMENT=5;", "SET MESSAGE_TEXT = 'it''s gone';");
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).dependencies(DependencyRenderMode.FAIL).build()))
             .isEqualTo(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).dependencies(DependencyRenderMode.RENDER).build()));
@@ -240,7 +257,7 @@ class MySqlRendererTest
     private static Schema schema(String name, String defaultCollation)
     {
         String quoted = MySqlQuoting.quoteIdentifier(name);
-        return new Schema(new ObjectName(name, name, quoted, quoted), null, defaultCollation, false);
+        return new Schema(new ObjectName(name, name, quoted, quoted), null, defaultCollation, false, List.of());
     }
 
     private static DataType type(String sql, String name, @Nullable String characterSet, @Nullable String collation)

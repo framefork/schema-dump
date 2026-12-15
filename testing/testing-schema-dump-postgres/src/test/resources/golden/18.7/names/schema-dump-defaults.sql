@@ -1,3 +1,7 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 COMMENT ON SCHEMA app IS 'it''s the schema; -- really';
 
@@ -49,7 +53,6 @@ CREATE TABLE app.hostile (
   CONSTRAINT hostile_pkey PRIMARY KEY (id),
   CONSTRAINT "check ( me" UNIQUE (period, "c,d"),
   CONSTRAINT "references x(" UNIQUE ("order", "a""q"),
-  CONSTRAINT hostile_order_fkey FOREIGN KEY ("order") REFERENCES app."Mixed Table"("Mixed Column"),
   CONSTRAINT "a;b" CHECK (("a;b" > 0))
 );
 CREATE INDEX "select" ON app.hostile USING btree ("a;b" DESC, "c,d");
@@ -65,14 +68,17 @@ CREATE TABLE app."table" (
   a text,
   b text,
   c text,
-  d integer,
-  CONSTRAINT "to hostile" FOREIGN KEY (d, a) REFERENCES app.hostile(period, "c,d")
+  d integer
 );
 
 CREATE TABLE app.upper (
   id integer,
   x1 integer
 );
+
+ALTER TABLE app.hostile ADD CONSTRAINT hostile_order_fkey FOREIGN KEY ("order") REFERENCES app."Mixed Table"("Mixed Column");
+
+ALTER TABLE app."table" ADD CONSTRAINT "to hostile" FOREIGN KEY (d, a) REFERENCES app.hostile(period, "c,d");
 
 CREATE VIEW app."Mixed View" AS
  SELECT "Mixed Column",

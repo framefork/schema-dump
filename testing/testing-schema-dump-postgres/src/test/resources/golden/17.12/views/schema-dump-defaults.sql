@@ -1,24 +1,20 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
-CREATE TYPE app._rows AS ENUM ('x');
+CREATE SEQUENCE app.defaults_id_seq AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
-CREATE TYPE app.of_rows AS (
-  one app.rows,
-  several app.rows[],
-  domain app.over_rows
-);
+CREATE TYPE app._rows AS ENUM ('x');
 
 CREATE TYPE app.state AS ENUM ('new', 'paid');
 
 CREATE DOMAIN app.code AS character varying(9) NOT NULL;
 
-CREATE DOMAIN app.over_rows AS app.rows;
-
 CREATE DOMAIN elsewhere.amount AS numeric(7,3) NOT NULL;
-
-CREATE SEQUENCE app.defaults_id_seq AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
 CREATE TABLE app.customer (
   id integer NOT NULL,
@@ -32,33 +28,10 @@ CREATE TABLE app.customer (
   CONSTRAINT customer_pkey PRIMARY KEY (id)
 );
 
-CREATE TABLE app_reporting.of_rows (
-  one app.rows,
-  several app.rows[],
-  domain app.over_rows,
-  composite app.of_rows,
-  plain app.plain
-);
-
-CREATE TABLE app_reporting.of_stored_rows (
-  one app_reporting.stored_rows
-);
-
 CREATE VIEW app."View; 'x' ""y""" AS
  SELECT id AS "select",
     name AS "with space"
    FROM app.customer;
-
-CREATE VIEW app.a_view_over_a_view AS
- SELECT id,
-    name,
-    total,
-    at,
-    tags,
-    state,
-    code,
-    wait
-   FROM app.plain;
 
 CREATE VIEW app.aliases AS
  SELECT alter.id AS alter,
@@ -167,21 +140,11 @@ COMMENT ON y
     ((2 * '-3'::integer) * id) AS k
    FROM app.customer;
 
-CREATE VIEW app.options AS
+CREATE VIEW app.options WITH (security_invoker='true', security_barrier='true') AS
  SELECT id
    FROM app.customer
-  WHERE (id > 1);
-
-CREATE VIEW app.over_stored AS
- SELECT id,
-    name,
-    total,
-    at,
-    tags,
-    state,
-    code,
-    wait
-   FROM app.stored;
+  WHERE (id > 1)
+  WITH LOCAL CHECK OPTION;
 
 CREATE VIEW app.plain AS
  SELECT id,
@@ -195,6 +158,17 @@ CREATE VIEW app.plain AS
    FROM app.customer;
 COMMENT ON VIEW app.plain IS 'it''s; a view';
 COMMENT ON COLUMN app.plain.name IS 'a column of a view';
+
+CREATE VIEW app.a_view_over_a_view AS
+ SELECT id,
+    name,
+    total,
+    at,
+    tags,
+    state,
+    code,
+    wait
+   FROM app.plain;
 
 CREATE VIEW app.recursive AS
  WITH RECURSIVE r(n) AS (
@@ -219,6 +193,22 @@ CREATE VIEW app.rows AS
  SELECT id,
     name
    FROM app.customer;
+
+CREATE DOMAIN app.over_rows AS app.rows;
+
+CREATE TYPE app.of_rows AS (
+  one app.rows,
+  several app.rows[],
+  domain app.over_rows
+);
+
+CREATE TABLE app_reporting.of_rows (
+  one app.rows,
+  several app.rows[],
+  domain app.over_rows,
+  composite app.of_rows,
+  plain app.plain
+);
 
 CREATE VIEW app.united AS
 ( SELECT customer.id
@@ -294,6 +284,17 @@ CREATE INDEX stored_name ON app.stored USING btree (name DESC, id);
 COMMENT ON MATERIALIZED VIEW app.stored IS 'a materialized view';
 COMMENT ON COLUMN app.stored.state IS 'a column of a materialized view';
 
+CREATE VIEW app.over_stored AS
+ SELECT id,
+    name,
+    total,
+    at,
+    tags,
+    state,
+    code,
+    wait
+   FROM app.stored;
+
 CREATE MATERIALIZED VIEW app_reporting.stored_rows AS
  SELECT one,
     several,
@@ -301,6 +302,10 @@ CREATE MATERIALIZED VIEW app_reporting.stored_rows AS
     composite,
     plain
    FROM app_reporting.of_rows;
+
+CREATE TABLE app_reporting.of_stored_rows (
+  one app_reporting.stored_rows
+);
 
 CREATE MATERIALIZED VIEW app_reporting.stored_twice AS
  SELECT s.id,

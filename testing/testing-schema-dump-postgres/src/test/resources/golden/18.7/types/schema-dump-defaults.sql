@@ -1,25 +1,18 @@
+SET check_function_bodies = off;
+SET client_min_messages = warning;
+SET search_path = "$user", public;
+
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE SCHEMA IF NOT EXISTS app_reporting;
 
-CREATE TYPE app."Mixed Enum" AS ENUM ('x');
+CREATE SEQUENCE app.counter AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
-CREATE TYPE app."Mixed Type" AS (
-  "A" app."Mixed Enum",
-  "B c" app."Mixed Domain"[]
-);
+CREATE TYPE app."Mixed Enum" AS ENUM ('x');
 
 CREATE TYPE app._odd AS ENUM ('x');
 
 CREATE TYPE app.a_name_of_sixty_three_characters_which_is_as_long_as_one_can_be AS ENUM ('z');
-
-CREATE TYPE app.address AS (
-  street text,
-  state app.state,
-  amount app.amount
-);
-COMMENT ON TYPE app.address IS 'the address';
-COMMENT ON COLUMN app.address.street IS 'the street';
 
 CREATE TYPE app.counter AS ENUM ('one');
 COMMENT ON TYPE app.counter IS 'the enum, on the sequence';
@@ -43,47 +36,28 @@ CREATE TYPE app.odd AS ENUM ('y');
 CREATE TYPE app.state AS ENUM ('draft', 'new', 'paid');
 COMMENT ON TYPE app.state IS 'it''s; the state';
 
-CREATE TYPE app_reporting.place AS (
-  address app.address,
-  addresses app.address[],
-  state app.state,
-  states app.state[],
-  amount app.amount,
-  amounts app.amount[],
-  own app_reporting.state,
-  hidden elsewhere.state,
-  hidden_number elsewhere.number,
-  checked app.checked,
-  over_checked app.over_checked,
-  texts app.texts,
-  texts_array app.texts[],
-  day app.day,
-  duration app.duration,
-  whole app.whole,
-  a interval minute to second(2),
-  b time(2) without time zone,
-  c timestamp(1) without time zone[],
-  d numeric(7,-1),
-  e character(4)[],
-  f date,
-  g character varying(9),
-  h integer[][],
-  i int2vector,
-  j text COLLATE pg_catalog."C",
-  k double precision,
-  l uuid,
-  "m;,(" integer
-);
-
 CREATE TYPE app_reporting.state AS ENUM ('other');
 
 CREATE DOMAIN app."Mixed Domain" AS app."Mixed Enum";
+
+CREATE TYPE app."Mixed Type" AS (
+  "A" app."Mixed Enum",
+  "B c" app."Mixed Domain"[]
+);
 
 CREATE DOMAIN app._odd_domain AS integer;
 
 CREATE DOMAIN app.amount AS numeric(12,2)
   CONSTRAINT amount_check CHECK ((VALUE > (0)::numeric));
 COMMENT ON DOMAIN app.amount IS 'the amount';
+
+CREATE TYPE app.address AS (
+  street text,
+  state app.state,
+  amount app.amount
+);
+COMMENT ON TYPE app.address IS 'the address';
+COMMENT ON COLUMN app.address.street IS 'the street';
 
 CREATE DOMAIN app.amounts AS app.amount[];
 
@@ -124,7 +98,6 @@ CREATE DOMAIN app.over_enum AS app.state
 CREATE DOMAIN app.over_enums AS app.state[];
 
 CREATE DOMAIN app.over_over_checked AS app.over_checked
-  CONSTRAINT w CHECK (((VALUE)::numeric <> (4)::numeric)) NOT VALID
   CONSTRAINT x CHECK (((VALUE)::numeric <> (3)::numeric))
   DEFAULT 4;
 
@@ -144,14 +117,39 @@ CREATE DOMAIN app_reporting.same_check AS integer
 
 CREATE DOMAIN elsewhere.number AS numeric(5,1) NOT NULL;
 
+CREATE TYPE app_reporting.place AS (
+  address app.address,
+  addresses app.address[],
+  state app.state,
+  states app.state[],
+  amount app.amount,
+  amounts app.amount[],
+  own app_reporting.state,
+  hidden elsewhere.state,
+  hidden_number elsewhere.number,
+  checked app.checked,
+  over_checked app.over_checked,
+  texts app.texts,
+  texts_array app.texts[],
+  day app.day,
+  duration app.duration,
+  whole app.whole,
+  a interval minute to second(2),
+  b time(2) without time zone,
+  c timestamp(1) without time zone[],
+  d numeric(7,-1),
+  e character(4)[],
+  f date,
+  g character varying(9),
+  h integer[][],
+  i int2vector,
+  j text COLLATE pg_catalog."C",
+  k double precision,
+  l uuid,
+  "m;,(" integer
+);
+
 CREATE DOMAIN elsewhere.over_number AS elsewhere.number;
-
-CREATE DOMAIN information_schema.cardinal_number AS integer
-  CONSTRAINT cardinal_number_domain_check CHECK ((VALUE >= 0));
-
-CREATE DOMAIN information_schema.sql_identifier AS name;
-
-CREATE SEQUENCE app.counter AS bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807;
 
 CREATE TABLE app._odd_table (
   id integer
@@ -164,6 +162,10 @@ CREATE TABLE app.customer (
   CONSTRAINT customer_pkey PRIMARY KEY (id)
 );
 
+CREATE TABLE app.odd_table (
+  id integer
+);
+
 CREATE TABLE app.odd_arrays (
   odd app.odd[],
   _odd app._odd[],
@@ -171,10 +173,6 @@ CREATE TABLE app.odd_arrays (
   odd_domain app.odd_domain[],
   odd_table app.odd_table[],
   odds app.odds
-);
-
-CREATE TABLE app.odd_table (
-  id integer
 );
 
 CREATE TABLE app.parted (
@@ -199,10 +197,8 @@ CREATE TABLE app.states (
   hidden elsewhere.state
 );
 
-CREATE TABLE app.typed (
-  street text NOT NULL,
-  state app.state,
-  amount app.amount,
+CREATE TABLE app.typed OF app.address (
+  street WITH OPTIONS NOT NULL,
   CONSTRAINT typed_pkey PRIMARY KEY (street)
 );
 
@@ -260,6 +256,8 @@ CREATE TABLE app_reporting.summary (
 );
 CREATE INDEX same ON app_reporting.summary USING btree (id);
 CREATE INDEX summary_states ON app_reporting.summary USING gin (states);
+
+ALTER DOMAIN app.over_over_checked ADD CONSTRAINT w CHECK (((VALUE)::numeric <> (4)::numeric)) NOT VALID;
 
 CREATE VIEW app.odd_arrays_view AS
  SELECT odd,

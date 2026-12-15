@@ -28,7 +28,13 @@ class SchemaRendererTest
 
         SchemaRenderer.render(model, RenderOptions.defaults(), file);
 
-        assertThat(file).content().isEqualTo("CREATE SCHEMA IF NOT EXISTS app;\nCOMMENT ON SCHEMA app IS 'the app';\n");
+        assertThat(file).content().isEqualTo("""
+            SET check_function_bodies = off;
+            SET client_min_messages = warning;
+
+            CREATE SCHEMA IF NOT EXISTS app;
+            COMMENT ON SCHEMA app IS 'the app';
+            """);
         assertThat(tempDir.resolve("src/main/sql/.schema.sql.partial")).doesNotExist();
     }
 
@@ -40,7 +46,7 @@ class SchemaRendererTest
         View view = new View(new ObjectName("app", "v", "`app`", "`v`"), false, List.of(), null, List.of(), null, false, List.of(), null, null);
         SchemaModel unreadable = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
 
-        assertThatThrownBy(() -> SchemaRenderer.render(unreadable, RenderOptions.defaults(), file)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("SHOW VIEW");
+        assertThatThrownBy(() -> SchemaRenderer.render(unreadable, RenderOptions.defaults(), file)).isInstanceOf(SchemaRenderException.class).hasMessageContaining("SHOW VIEW");
 
         assertThat(file).hasContent("committed");
         try (var files = Files.list(tempDir)) {

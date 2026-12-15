@@ -15,5 +15,5 @@ public enum UnreadableDefinitionMode
      * The model holds such an object with its signature only: {@link DatabaseObject#definitionReadable()} is false. The renderer can write its signature,
      * and fails when the options ask for its code.
      */
-    SIGNATURE,
+    SIGNATURES,
 }
