@@ -19,12 +19,6 @@ import org.jspecify.annotations.Nullable;
 public record SchemaModel(Dialect dialect, List<String> schemas, List<DatabaseObject> objects, @Nullable String searchPath)
 {
 
-    /** A model without a {@code search_path}. */
-    public SchemaModel(Dialect dialect, List<String> schemas, List<DatabaseObject> objects)
-    {
-        this(dialect, schemas, objects, null);
-    }
-
     public SchemaModel
     {
         schemas = List.copyOf(schemas);

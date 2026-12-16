@@ -62,7 +62,7 @@ final class PostgresTriggerLoader
     {
         Map<Long, List<Trigger>> triggers = catalog.byOid(TRIGGERS, relations, row -> new Trigger(PostgresRows.objectName(row, "object"), PostgresRows.objectName(row, "table"),
             row.getString("definition"), state(row.getString("state")), row.getBoolean("is_constraint"), row.getString("comment"), false, List.of(),
-            PostgresRows.nullableObjectName(row, "root")));
+            PostgresRows.nullableObjectName(row, "root"), null, null, null));
         return relations.stream().flatMap(oid -> triggers.getOrDefault(oid, List.of()).stream()).toList();
     }
 

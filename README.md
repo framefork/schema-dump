@@ -13,13 +13,13 @@ connection and its JDBC driver.
 
 ## Coordinates
 
-schema-dump is not released yet. The coordinates below work only with a build from source, see [Building from source](#building-from-source).
+schema-dump is published to Maven Central as `org.framefork:schema-dump`.
 
 Gradle:
 
 ```kotlin
 dependencies {
-    implementation("org.framefork:schema-dump:0.1.0-SNAPSHOT")
+    implementation("org.framefork:schema-dump:0.1.0")
 }
 ```
 
@@ -29,7 +29,7 @@ Maven:
 <dependency>
     <groupId>org.framefork</groupId>
     <artifactId>schema-dump</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 

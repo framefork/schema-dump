@@ -28,18 +28,6 @@ public record Index(Identifier name, String definition, List<Reference> dependsO
         parts = List.copyOf(parts);
     }
 
-    /** An index without the facts that only MySQL has. */
-    public Index(Identifier name, String definition, List<Reference> dependsOn, @Nullable Identifier parent)
-    {
-        this(name, definition, dependsOn, parent, List.of(), false, null, true, null);
-    }
-
-    /** An index that uses no other object and is attached to no other index. */
-    public Index(Identifier name, String definition)
-    {
-        this(name, definition, List.of(), null);
-    }
-
     /**
      * One part of a MySQL index: a column, maybe only a prefix of it, or an expression.
      *

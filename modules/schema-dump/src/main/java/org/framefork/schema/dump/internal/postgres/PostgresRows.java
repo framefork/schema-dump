@@ -75,7 +75,7 @@ final class PostgresRows
     static DataType dataType(ResultSet row) throws SQLException
     {
         return new DataType(type(row.getString("formatted_type"), row.getString("qualified_type"), row.getInt("dimensions")), objectName(row, "type"), row.getBoolean("pseudo"),
-            nullableObjectName(row, "element"));
+            nullableObjectName(row, "element"), null, null);
     }
 
     /**

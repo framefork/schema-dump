@@ -152,8 +152,8 @@ final class PostgresTypeLoader
         for (TypeRow type : types) {
             List<Column> attributes = columns.getOrDefault(type.relation(), List.of());
             result.add(type.composite()
-                ? new CompositeType(type.name(), attributes, type.comment(), type.dependency(), columnTypes.of(attributes))
-                : new EnumType(type.name(), labels.getOrDefault(type.oid(), List.of()), type.comment(), type.dependency(), List.of()));
+                ? new CompositeType(type.name(), attributes, type.comment(), type.dependency(), columnTypes.of(attributes), null)
+                : new EnumType(type.name(), labels.getOrDefault(type.oid(), List.of()), type.comment(), type.dependency(), List.of(), null));
         }
         return result;
     }
@@ -179,7 +179,7 @@ final class PostgresTypeLoader
                 continue;
             }
             DataType subtype = Objects.requireNonNull(subtypes.get(range.subtype()), "the subtype of a range type");
-            result.add(new RangeType(range.name(), subtype, range.multirange(), multirangeSelected, range.arrayType(), range.comment(), !selected, List.of()));
+            result.add(new RangeType(range.name(), subtype, range.multirange(), multirangeSelected, range.arrayType(), range.comment(), !selected, List.of(), null));
         }
         return result;
     }
@@ -225,9 +225,9 @@ final class PostgresTypeLoader
         for (DomainRow row : loaded.values()) {
             Domain domain = row.domain();
             ObjectName base = domain.baseType().name();
-            List<Reference> dependsOn = all.containsKey(base) ? List.of(new Reference(ObjectKind.DOMAIN, base, Reference.Reason.BASE_TYPE)) : List.of();
+            List<Reference> dependsOn = all.containsKey(base) ? List.of(new Reference(ObjectKind.DOMAIN, base, List.of(), Reference.Reason.BASE_TYPE)) : List.of();
             result.add(new Domain(domain.name(), domain.baseType(), domain.collation(), domain.notNull(), checks.getOrDefault(row.oid(), List.of()), domain.defaultValue(),
-                domain.comment(), domain.dependency(), dependsOn));
+                domain.comment(), domain.dependency(), dependsOn, null));
         }
         return new Domains(result, Set.copyOf(all.keySet()));
     }
@@ -239,6 +239,6 @@ final class PostgresTypeLoader
         boolean selected = options.kinds().contains(ObjectKind.DOMAIN) && schemas.contains(name.schema()) && options.selects(name.schema(), name.name())
             && !leftOut.types().contains(oid);
         return new DomainRow(oid, new Domain(name, PostgresRows.dataType(row), row.getString("collation"), row.getBoolean("typnotnull"), List.of(), row.getString("typdefault"),
-            row.getString("comment"), !selected, List.of()));
+            row.getString("comment"), !selected, List.of(), null));
     }
 }

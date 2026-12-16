@@ -27,26 +27,12 @@ public record View(ObjectName name, boolean materialized, List<Column> columns, 
     List<Reference> dependsOn, @Nullable String showCreate, @Nullable String definer, List<CatalogOption> options, @Nullable CheckOption checkOption, @Nullable Access access) implements DatabaseObject
 {
 
-    /** Without access. */
-    public View(ObjectName name, boolean materialized, List<Column> columns, @Nullable String definition, List<Index> indexes, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
-        @Nullable String showCreate, @Nullable String definer, List<CatalogOption> options, @Nullable CheckOption checkOption)
-    {
-        this(name, materialized, columns, definition, indexes, comment, dependency, dependsOn, showCreate, definer, options, checkOption, null);
-    }
-
     public View
     {
         columns = List.copyOf(columns);
         indexes = List.copyOf(indexes);
         dependsOn = List.copyOf(dependsOn);
         options = List.copyOf(options);
-    }
-
-    /** A view without options and without a check option. */
-    public View(ObjectName name, boolean materialized, List<Column> columns, @Nullable String definition, List<Index> indexes, @Nullable String comment, boolean dependency,
-        List<Reference> dependsOn, @Nullable String showCreate, @Nullable String definer)
-    {
-        this(name, materialized, columns, definition, indexes, comment, dependency, dependsOn, showCreate, definer, List.of(), null);
     }
 
     /** Which rows a view with {@code WITH CHECK OPTION} lets an insert or update write. */

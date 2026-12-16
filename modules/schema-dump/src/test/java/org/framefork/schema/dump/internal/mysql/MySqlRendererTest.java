@@ -149,14 +149,14 @@ class MySqlRendererTest
     void rendersAModelWithItsSignatures()
     {
         Table table = new Table(name("app", "orders"), Table.Type.ORDINARY, false, false, null, null, null, List.of(), List.of(), List.of(), List.of(), null, false, List.of(),
-            "CREATE TABLE `orders` (\n  `id` int NOT NULL AUTO_INCREMENT\n) ENGINE=InnoDB AUTO_INCREMENT=5", 5L, List.of(new Table.Option("ENGINE", "InnoDB")));
+            "CREATE TABLE `orders` (\n  `id` int NOT NULL AUTO_INCREMENT\n) ENGINE=InnoDB AUTO_INCREMENT=5", 5L, List.of(new Table.Option("ENGINE", "InnoDB")), null, List.of(), null, false, false, List.of());
         View view = new View(name("app", "totals"), false, List.of(column("id", "int", "int", null, true, null), column("note", "text", "text", "utf16", false, "it's")), null,
-            List.of(), null, false, List.of(), null, "root@%");
+            List.of(), null, false, List.of(), null, "root@%", List.of(), null, null);
         Routine function = new Routine(name("app", "twice"), Routine.Type.FUNCTION, List.of(parameter(Routine.Mode.IN, "x", type("varchar(10)", "varchar", "utf8mb4", "utf8mb4_bin"))),
-            type("int", "int", null, null), false, null, null, 0, null, null, null, null, null, "doubles x", false, List.of(), "SQL", null);
+            type("int", "int", null, null), false, null, null, 0, null, null, null, null, null, "doubles x", false, List.of(), "SQL", null, null, null);
         Routine procedure = new Routine(name("app", "reset"), Routine.Type.PROCEDURE, List.of(parameter(Routine.Mode.INOUT, "n", type("int", "int", null, null))), null, false, null,
-            null, 0, null, null, null, null, null, null, false, List.of(), "SQL", null);
-        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(schema("app", "utf8mb4_0900_ai_ci"), view, procedure, function, table));
+            null, 0, null, null, null, null, null, null, false, List.of(), "SQL", null, null, null);
+        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(schema("app", "utf8mb4_0900_ai_ci"), view, procedure, function, table), null);
 
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).routines(CodeMode.SIGNATURES).columnAnnotations(true).stripTableOptions(true)
             .sessionPreamble(false).databaseStatements(false).build()))
@@ -186,8 +186,8 @@ class MySqlRendererTest
     @Test
     void theViewModeSignaturesNeedsTheColumnAnnotationsOfEveryView()
     {
-        View view = new View(name("app", "totals"), false, List.of(column("id", "int", "int", null, true, null)), null, List.of(), null, false, List.of(), null, null);
-        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
+        View view = new View(name("app", "totals"), false, List.of(column("id", "int", "int", null, true, null)), null, List.of(), null, false, List.of(), null, null, List.of(), null, null);
+        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view), null);
 
         assertThatThrownBy(() -> MySqlRenderer.render(model, RenderOptions.builder().views(CodeMode.SIGNATURES).build()))
             .isInstanceOf(SchemaRenderException.class)
@@ -199,15 +199,15 @@ class MySqlRendererTest
     @Test
     void theModeFullNeedsTheDefinitionsThatTheUserMayNotSee()
     {
-        View view = new View(name("app", "totals"), false, List.of(), null, List.of(), null, false, List.of(), null, null);
+        View view = new View(name("app", "totals"), false, List.of(), null, List.of(), null, false, List.of(), null, null, List.of(), null, null);
         Routine procedure = new Routine(name("app", "reset"), Routine.Type.PROCEDURE, List.of(), null, false, null, null, 0, null, null, null, null, null, null, false, List.of(),
-            "SQL", null);
+            "SQL", null, null, null);
 
-        assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view)), RenderOptions.builder().views(CodeMode.FULL).build()))
+        assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view), null), RenderOptions.builder().views(CodeMode.FULL).build()))
             .isInstanceOf(SchemaRenderException.class)
             .hasMessageContaining("the definition of the view app.totals")
             .hasMessageContaining("SHOW VIEW");
-        assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(procedure)), RenderOptions.builder().routines(CodeMode.FULL).build()))
+        assertThatThrownBy(() -> MySqlRenderer.render(new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(procedure), null), RenderOptions.builder().routines(CodeMode.FULL).build()))
             .isInstanceOf(SchemaRenderException.class)
             .hasMessage("MySQL does not show this user the body of app.reset, which the routine mode full dumps. Grant the user the SHOW_ROUTINE privilege, or use the mode signatures");
     }
@@ -216,8 +216,8 @@ class MySqlRendererTest
     void aViewInFullHasTheSelectOfInformationSchemaWithoutTheDefiner()
     {
         View view = new View(name("app", "totals"), false, List.of(column("id", "int", "int", null, true, null)), "select `app`.`t`.`id` AS `id` from `app`.`t`", List.of(), null,
-            false, List.of(), "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `totals` AS select `t`.`id` AS `id` from `t`", "root@%");
-        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view));
+            false, List.of(), "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `totals` AS select `t`.`id` AS `id` from `t`", "root@%", List.of(), null, null);
+        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(view), null);
 
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().definer(DefinerMode.STRIP).sessionPreamble(false).databaseStatements(false).build()))
             .isEqualTo("CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `app`.`totals` AS select `app`.`t`.`id` AS `id` from `app`.`t`;\n");
@@ -241,10 +241,10 @@ class MySqlRendererTest
     void theCounterAndTheMessageOfAPlaceholderAreOptions()
     {
         Table table = new Table(name("app", "orders"), Table.Type.ORDINARY, false, false, null, null, null, List.of(), List.of(), List.of(), List.of(), null, false, List.of(),
-            "CREATE TABLE `orders` (\n  `id` int NOT NULL AUTO_INCREMENT\n) ENGINE=InnoDB AUTO_INCREMENT=5", 5L, List.of(new Table.Option("ENGINE", "InnoDB")));
+            "CREATE TABLE `orders` (\n  `id` int NOT NULL AUTO_INCREMENT\n) ENGINE=InnoDB AUTO_INCREMENT=5", 5L, List.of(new Table.Option("ENGINE", "InnoDB")), null, List.of(), null, false, false, List.of());
         Routine procedure = new Routine(name("app", "reset"), Routine.Type.PROCEDURE, List.of(), null, false, null, null, 0, null, null, null, null, null, null, false, List.of(),
-            "SQL", null);
-        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(schema("app", "utf8mb4_0900_ai_ci"), table, procedure));
+            "SQL", null, null, null);
+        SchemaModel model = new SchemaModel(Dialect.MYSQL, List.of("app"), List.of(schema("app", "utf8mb4_0900_ai_ci"), table, procedure), null);
 
         assertThat(MySqlRenderer.render(model, RenderOptions.builder().routines(CodeMode.SIGNATURES).build()))
             .contains(") ENGINE=InnoDB;", "SET MESSAGE_TEXT = 'body not dumped';");
@@ -257,7 +257,7 @@ class MySqlRendererTest
     private static Schema schema(String name, String defaultCollation)
     {
         String quoted = MySqlQuoting.quoteIdentifier(name);
-        return new Schema(new ObjectName(name, name, quoted, quoted), null, defaultCollation, false, List.of());
+        return new Schema(new ObjectName(name, name, quoted, quoted), null, defaultCollation, false, List.of(), null, null);
     }
 
     private static DataType type(String sql, String name, @Nullable String characterSet, @Nullable String collation)
@@ -268,7 +268,7 @@ class MySqlRendererTest
     private static Column column(String name, String sql, String type, @Nullable String characterSet, boolean notNull, @Nullable String comment)
     {
         return new Column(new Identifier(name, MySqlQuoting.quoteIdentifier(name)), type(sql, type, characterSet, null), null, Column.Identity.NONE, Column.Generation.NONE, notNull,
-            null, null, comment);
+            null, null, comment, null, true, null, false, false, null, false);
     }
 
     private static Routine.Parameter parameter(Routine.Mode mode, String name, DataType type)

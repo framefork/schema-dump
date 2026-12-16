@@ -16,12 +16,6 @@ import org.jspecify.annotations.Nullable;
 public record CompositeType(ObjectName name, List<Column> attributes, @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
 
-    /** Without access. */
-    public CompositeType(ObjectName name, List<Column> attributes, @Nullable String comment, boolean dependency, List<Reference> dependsOn)
-    {
-        this(name, attributes, comment, dependency, dependsOn, null);
-    }
-
     public CompositeType
     {
         attributes = List.copyOf(attributes);

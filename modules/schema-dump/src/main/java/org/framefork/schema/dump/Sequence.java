@@ -30,20 +30,6 @@ public record Sequence(ObjectName name, DataType dataType, long start, long incr
     boolean called) implements DatabaseObject
 {
 
-    /** Without access, lastValue, called. */
-    public Sequence(ObjectName name, DataType dataType, long start, long increment, long minValue, long maxValue, boolean cycle, List<ObjectName> serialColumnTables, @Nullable String comment,
-        boolean dependency, List<Reference> dependsOn, long cache, @Nullable OwnedBy ownedBy)
-    {
-        this(name, dataType, start, increment, minValue, maxValue, cycle, serialColumnTables, comment, dependency, dependsOn, cache, ownedBy, null, null, false);
-    }
-
-    /** A free sequence that takes one value at a time. */
-    public Sequence(ObjectName name, DataType dataType, long start, long increment, long minValue, long maxValue, boolean cycle, List<ObjectName> serialColumnTables,
-        @Nullable String comment, boolean dependency, List<Reference> dependsOn)
-    {
-        this(name, dataType, start, increment, minValue, maxValue, cycle, serialColumnTables, comment, dependency, dependsOn, 1, null);
-    }
-
     /**
      * The column that owns a sequence.
      *

@@ -22,12 +22,6 @@ public record RangeType(ObjectName name, DataType subtype, ObjectName multirange
     List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
 
-    /** Without access. */
-    public RangeType(ObjectName name, DataType subtype, ObjectName multirange, boolean multirangeSelected, ObjectName arrayType, @Nullable String comment, boolean dependency, List<Reference> dependsOn)
-    {
-        this(name, subtype, multirange, multirangeSelected, arrayType, comment, dependency, dependsOn, null);
-    }
-
     public RangeType
     {
         dependsOn = List.copyOf(dependsOn);

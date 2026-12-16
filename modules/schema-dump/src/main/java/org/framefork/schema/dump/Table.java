@@ -6,9 +6,10 @@ import org.jspecify.annotations.Nullable;
 /**
  * A table: an ordinary, partitioned or foreign one.
  *
- * <p>On MySQL, the loader reads the statement that {@code SHOW CREATE TABLE} prints and the facts of its table options; the columns, constraints, indexes
- * and parents are empty, as the statement holds them. The {@link #type()} is {@link Type#PARTITIONED} for a partitioned table and {@link Type#ORDINARY}
- * otherwise; {@link #partition()} is false and {@link #partitionBound()} and {@link #partitionKey()} are null, as the statement holds the partitioning.
+ * <p>On MySQL, the loader reads the statement that {@code SHOW CREATE TABLE} prints and the facts of its table options, and the columns, constraints and
+ * indexes from {@code information_schema}. The parents are empty, as MySQL has no table inheritance and a partition is no table of its own. The
+ * {@link #type()} is {@link Type#PARTITIONED} for a partitioned table and {@link Type#ORDINARY} otherwise; {@link #partition()} is false and
+ * {@link #partitionBound()} and {@link #partitionKey()} are null, as the statement holds the partitioning.
  *
  * @param name the table's schema and name
  * @param type what kind of table it is
@@ -44,24 +45,6 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
     @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType, List<CatalogOption> foreignOptions, @Nullable Access access, boolean rowSecurity,
     boolean forceRowSecurity, List<Policy> policies) implements DatabaseObject
 {
-
-    /** Without access, rowSecurity, forceRowSecurity, policies. */
-    public Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server, List<Column> columns,
-        List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn, @Nullable String showCreate,
-        @Nullable Long autoIncrement, List<Option> options, @Nullable ObjectName ofType, List<CatalogOption> foreignOptions)
-    {
-        this(name, type, unlogged, partition, partitionBound, partitionKey, server, columns, constraints, indexes, parents, comment, dependency, dependsOn, showCreate, autoIncrement, options, ofType,
-            foreignOptions, null, false, false, List.of());
-    }
-
-    /** A table that is not a typed table. */
-    public Table(ObjectName name, Type type, boolean unlogged, boolean partition, @Nullable String partitionBound, @Nullable String partitionKey, @Nullable Identifier server,
-        List<Column> columns, List<Constraint> constraints, List<Index> indexes, List<ObjectName> parents, @Nullable String comment, boolean dependency, List<Reference> dependsOn,
-        @Nullable String showCreate, @Nullable Long autoIncrement, List<Option> options)
-    {
-        this(name, type, unlogged, partition, partitionBound, partitionKey, server, columns, constraints, indexes, parents, comment, dependency, dependsOn, showCreate, autoIncrement,
-            options, null, List.of());
-    }
 
     public Table
     {
@@ -133,28 +116,6 @@ public record Table(ObjectName name, Type type, boolean unlogged, boolean partit
             dependsOn = List.copyOf(dependsOn);
             columns = List.copyOf(columns);
             referencedColumns = List.copyOf(referencedColumns);
-        }
-
-        /** A constraint without its column lists, as on PostgreSQL. */
-        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable, List<Reference> dependsOn)
-        {
-            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, local, validated, fromParentTable, dependsOn,
-                List.of(), List.of());
-        }
-
-        /** A constraint that uses no object besides its table. */
-        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit, boolean local, boolean validated, boolean fromParentTable)
-        {
-            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, local, validated, fromParentTable, List.of());
-        }
-
-        /** A constraint that the table defines itself and the database validated. */
-        public Constraint(Identifier name, ConstraintType type, String definition, @Nullable ObjectName referencedTable, @Nullable String referencedTableInDefinition,
-            @Nullable Identifier index, int matchingUniqueIndexes, boolean implicit)
-        {
-            this(name, type, definition, referencedTable, referencedTableInDefinition, index, matchingUniqueIndexes, implicit, true, true, false);
         }
     }
 

@@ -6,7 +6,7 @@ pluginManagement {
 }
 
 plugins {
-    id("org.framefork.build") version "0.7.2"
+    id("org.framefork.build") version "0.7.3"
 }
 
 framefork {

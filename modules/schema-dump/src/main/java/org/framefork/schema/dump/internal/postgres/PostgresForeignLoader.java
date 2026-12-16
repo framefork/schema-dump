@@ -119,14 +119,14 @@ final class PostgresForeignLoader
         }
         List<ForeignServer> loadedServers = catalog.inSchemas(SERVERS, servers.stream().map(Identifier::name).distinct().toList(), row -> new ForeignServer(
             PostgresRows.objectName(row, "object"), Objects.requireNonNull(PostgresRows.identifier(row, "wrapper")), row.getString("srvtype"), row.getString("srvversion"),
-            options(row), row.getString("comment"), false, List.of()));
+            options(row), row.getString("comment"), false, List.of(), null));
         List<DatabaseObject> result = new ArrayList<>();
         if (kinds.contains(ObjectKind.FOREIGN_DATA_WRAPPER)) {
             List<String> wrappers = loadedServers.stream().map(server -> server.wrapper().name()).distinct().toList();
             if (!wrappers.isEmpty()) {
                 result.addAll(catalog.inSchemas(WRAPPERS, wrappers, row -> new ForeignDataWrapper(PostgresRows.objectName(row, "object"),
                     PostgresRows.nullableObjectName(row, "handler"), PostgresRows.nullableObjectName(row, "validator"), options(row), row.getString("comment"), false,
-                    List.of())));
+                    List.of(), null)));
             }
         }
         if (kinds.contains(ObjectKind.FOREIGN_SERVER)) {

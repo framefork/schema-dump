@@ -30,20 +30,6 @@ public record Trigger(ObjectName name, ObjectName table, String definition, Firi
     List<Reference> dependsOn, @Nullable ObjectName clonedFrom, @Nullable Action action, @Nullable String definer, @Nullable String sqlMode) implements DatabaseObject
 {
 
-    /** A PostgreSQL trigger. */
-    public Trigger(ObjectName name, ObjectName table, String definition, FiringState state, boolean constraint, @Nullable String comment, boolean dependency,
-        List<Reference> dependsOn, @Nullable ObjectName clonedFrom)
-    {
-        this(name, table, definition, state, constraint, comment, dependency, dependsOn, clonedFrom, null, null, null);
-    }
-
-    /** A trigger that no partitioned table gave its table. */
-    public Trigger(ObjectName name, ObjectName table, String definition, FiringState state, boolean constraint, @Nullable String comment, boolean dependency,
-        List<Reference> dependsOn)
-    {
-        this(name, table, definition, state, constraint, comment, dependency, dependsOn, null);
-    }
-
     public Trigger
     {
         dependsOn = List.copyOf(dependsOn);

@@ -20,12 +20,6 @@ public record ForeignDataWrapper(ObjectName name, @Nullable ObjectName handler, 
     boolean dependency, List<Reference> dependsOn, @Nullable Access access) implements DatabaseObject
 {
 
-    /** Without access. */
-    public ForeignDataWrapper(ObjectName name, @Nullable ObjectName handler, @Nullable ObjectName validator, List<CatalogOption> options, @Nullable String comment, boolean dependency, List<Reference> dependsOn)
-    {
-        this(name, handler, validator, options, comment, dependency, dependsOn, null);
-    }
-
     public ForeignDataWrapper
     {
         options = List.copyOf(options);
