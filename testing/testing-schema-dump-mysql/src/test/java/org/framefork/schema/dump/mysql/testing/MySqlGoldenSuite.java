@@ -775,12 +775,246 @@ abstract class MySqlGoldenSuite
 
     /**
      * A user without the {@code TRIGGER} and {@code EVENT} privileges loads a schema with triggers and an event: MySQL shows it none of them, so the model
-     * has none, and the loader warns that it cannot confirm the privileges.
+     * has none, and the loader warns that {@code SHOW GRANTS} does not confirm the privileges, with how many triggers MySQL showed.
      */
     @Test
     void aUserWithoutTheTriggerAndEventPrivilegesLoadsWithoutThemAndAWarning() throws Exception
     {
-        List<String> warnings = new ArrayList<>();
+        try (Connection connection = restricted(); Connection root = root()) {
+            List<String> warnings = new ArrayList<>();
+            SchemaModel restricted = loadWarning(warnings, () -> SchemaLoader.load(connection, LoadOptions.builder().schemas("definers")
+                .unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build()));
+            assertThat(restricted.objects(Table.class)).isNotEmpty();
+            assertThat(restricted.objects()).noneMatch(object -> object instanceof Trigger || object instanceof Event);
+            assertThat(warnings).anyMatch(warning -> warning.startsWith("SHOW GRANTS lists no TRIGGER privilege on the schema definers for this user")
+                    && warning.contains("MySQL showed this user 0 triggers in the whole schema"))
+                .anyMatch(warning -> warning.startsWith("SHOW GRANTS lists no EVENT privilege on the schema definers for this user"))
+                .anyMatch(warning -> warning.startsWith("SHOW GRANTS lists no global SELECT privilege for this user"));
+
+            warnings.clear();
+            SchemaModel full = loadWarning(warnings, () -> SchemaLoader.load(root, LoadOptions.builder().schemas("definers").build()));
+            assertThat(full.objects(Trigger.class)).hasSize(3);
+            assertThat(full.objects(Event.class)).hasSize(2);
+            assertThat(warnings).isEmpty();
+        }
+    }
+
+    /** A user whose {@code TRIGGER} privilege is on the table alone sees the triggers, and the warning says how many MySQL showed it. */
+    @Test
+    void aTableGrantOfTheTriggerPrivilegeWarnsWithTheTriggersItShows() throws Exception
+    {
+        withUser("table_trigger_reader", List.of("GRANT SELECT, TRIGGER ON `definers`.`items` TO {user}"), () -> {
+            assertThat(privilegeLoad("table_trigger_reader", "definers")).satisfies(load -> {
+                assertThat(load.triggers()).isEqualTo(3);
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 3 triggers in the whole schema");
+            });
+        });
+    }
+
+    /** A user who has the {@code TRIGGER} privilege from a default role loads every trigger without a warning. */
+    @Test
+    void theTriggerPrivilegeOfADefaultRoleNeedsNoWarning() throws Exception
+    {
+        withUser("default_role_reader", List.of("CREATE ROLE 'default_trigger_role'", "GRANT SELECT, TRIGGER ON `definers`.* TO 'default_trigger_role'",
+            "GRANT 'default_trigger_role' TO {user}", "SET DEFAULT ROLE 'default_trigger_role' TO {user}"), () -> {
+            assertAllTriggersWithoutAWarning(privilegeLoad("default_role_reader", "definers"));
+        }, "DROP ROLE 'default_trigger_role'");
+    }
+
+    /** A user who has the {@code TRIGGER} privilege from a role that {@code activate_all_roles_on_login} activates loads every trigger without a warning. */
+    @Test
+    void theTriggerPrivilegeOfARoleActiveOnLoginNeedsNoWarning() throws Exception
+    {
+        withUser("login_role_reader", List.of("CREATE ROLE 'login_trigger_role'", "GRANT SELECT, TRIGGER ON `definers`.* TO 'login_trigger_role'",
+            "GRANT 'login_trigger_role' TO {user}", "SET GLOBAL activate_all_roles_on_login = ON"), () -> {
+            assertAllTriggersWithoutAWarning(privilegeLoad("login_role_reader", "definers"));
+        }, "SET GLOBAL activate_all_roles_on_login = OFF", "DROP ROLE 'login_trigger_role'");
+    }
+
+    /** A user who has the {@code TRIGGER} privilege from a grant on a pattern of schemas loads every trigger without a warning. */
+    @Test
+    void theTriggerPrivilegeOfAWildcardSchemaGrantNeedsNoWarning() throws Exception
+    {
+        withUser("pattern_reader", List.of("GRANT SELECT, TRIGGER ON `defin%`.* TO {user}"), () -> {
+            assertAllTriggersWithoutAWarning(privilegeLoad("pattern_reader", "definers"));
+        });
+    }
+
+    /** A user whose global {@code TRIGGER} privilege is partially revoked from the schema sees none of its triggers, and the loader warns. */
+    @Test
+    void aPartialRevokeOfTheTriggerPrivilegeWarns() throws Exception
+    {
+        // The user goes before partial_revokes goes off, which MySQL refuses while an account has a partial revoke.
+        withUser("revoked_reader", List.of("SET GLOBAL partial_revokes = ON", "GRANT SELECT, TRIGGER ON *.* TO {user}", "REVOKE TRIGGER ON `definers`.* FROM {user}"), () -> {
+            assertThat(privilegeLoad("revoked_reader", "definers")).satisfies(load -> {
+                assertThat(load.triggers()).isZero();
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
+            });
+        }, "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /**
+     * A partial revoke in one role and a schema grant of the same privileges in another role, both active: MySQL merges the roles so that the schema grant
+     * lifts the revoke. {@code SHOW GRANTS} lists no {@code REVOKE}, MySQL shows the user the triggers, and the loader does not warn. For a schema name with
+     * {@code _}, see {@link #aPartialRevokeStaysBesideASchemaGrantOfAnotherRoleOnANameWithAnUnderscore()}.
+     */
+    @Test
+    void aSchemaGrantOfAnotherRoleLiftsAPartialRevoke() throws Exception
+    {
+        withUser("two_roles_reader", List.of("SET GLOBAL partial_revokes = ON", "CREATE ROLE 'global_reader_role', 'schema_trigger_role'",
+            "GRANT SELECT, TRIGGER, EVENT ON *.* TO 'global_reader_role'", "REVOKE TRIGGER, EVENT ON `definers`.* FROM 'global_reader_role'",
+            "GRANT TRIGGER, EVENT ON `definers`.* TO 'schema_trigger_role'", "GRANT 'global_reader_role', 'schema_trigger_role' TO {user}",
+            "SET DEFAULT ROLE 'global_reader_role', 'schema_trigger_role' TO {user}"), () -> {
+            assertThat(showGrants("two_roles_reader")).noneMatch(line -> line.startsWith("REVOKE "));
+            assertThat(privilegeLoad("two_roles_reader", "definers")).satisfies(load -> {
+                assertAllTriggersWithoutAWarning(load);
+                assertThat(load.eventWarnings()).isEmpty();
+            });
+        }, "DROP ROLE 'global_reader_role', 'schema_trigger_role'", "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /**
+     * MySQL takes the privileges of a schema from the first schema grant that matches it, so a grant without {@code TRIGGER} on the exact name, or on a
+     * narrower pattern, hides the triggers that a broader pattern grants, and the loader warns.
+     */
+    @Test
+    void aNarrowerSchemaGrantWithoutTheTriggerPrivilegeWarns() throws Exception
+    {
+        withUser("exact_reader", List.of("GRANT SELECT ON `definers`.* TO {user}", "GRANT SELECT, TRIGGER ON `defin%`.* TO {user}"), () -> {
+            assertThat(privilegeLoad("exact_reader", "definers")).satisfies(load -> {
+                assertThat(load.triggers()).isZero();
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
+            });
+        });
+        withUser("narrow_pattern_reader", List.of("GRANT SELECT ON `defin%`.* TO {user}", "GRANT SELECT, TRIGGER ON `d%`.* TO {user}"), () -> {
+            assertThat(privilegeLoad("narrow_pattern_reader", "definers")).satisfies(load -> {
+                assertThat(load.triggers()).isZero();
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
+            });
+        });
+    }
+
+    /**
+     * The same two roles on a schema whose name has {@code _}: {@code SHOW GRANTS} lists the schema grant and the revoke side by side, MySQL hides the
+     * triggers and events, and the loader warns about both.
+     */
+    @Test
+    void aPartialRevokeStaysBesideASchemaGrantOfAnotherRoleOnANameWithAnUnderscore() throws Exception
+    {
+        withUser("underscore_roles_reader", List.of("SET GLOBAL partial_revokes = ON", "CREATE DATABASE `shop_audit`",
+            "CREATE TABLE `shop_audit`.`entries` (`id` int NOT NULL PRIMARY KEY)",
+            "CREATE TRIGGER `shop_audit`.`entries_bi` BEFORE INSERT ON `shop_audit`.`entries` FOR EACH ROW SET NEW.id = NEW.id + 1",
+            "CREATE ROLE 'audit_global_role', 'audit_schema_role'", "GRANT SELECT, TRIGGER, EVENT ON *.* TO 'audit_global_role'",
+            "REVOKE TRIGGER, EVENT ON `shop_audit`.* FROM 'audit_global_role'", "GRANT TRIGGER, EVENT ON `shop_audit`.* TO 'audit_schema_role'",
+            "GRANT 'audit_global_role', 'audit_schema_role' TO {user}", "SET DEFAULT ROLE 'audit_global_role', 'audit_schema_role' TO {user}"), () -> {
+            assertThat(showGrants("underscore_roles_reader")).anyMatch(line -> line.startsWith("GRANT ") && line.contains(" ON `shop_audit`.* TO "))
+                .anyMatch(line -> line.startsWith("REVOKE ") && line.contains(" ON `shop_audit`.* FROM "));
+            assertThat(privilegeLoad("underscore_roles_reader", "shop_audit")).satisfies(load -> {
+                assertThat(load.triggers()).isZero();
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
+                assertThat(load.eventWarnings()).singleElement().asString().startsWith("SHOW GRANTS lists no EVENT privilege on the schema shop_audit");
+            });
+        }, "DROP ROLE 'audit_global_role', 'audit_schema_role'", "DROP DATABASE `shop_audit`", "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /**
+     * Without {@code partial_revokes}, a grant on an escaped name such as {@code shop\_audit} does not decide alone for a user with an active role, even an
+     * unrelated one: MySQL uses another pattern that matches, here one without {@code TRIGGER}, hides the triggers, and the loader warns.
+     */
+    @Test
+    void anEscapedSchemaGrantDoesNotDecideAloneForAUserWithARole() throws Exception
+    {
+        withUser("escaped_role_reader", List.of("CREATE DATABASE `shop_audit`", "CREATE TABLE `shop_audit`.`entries` (`id` int NOT NULL PRIMARY KEY)",
+            "CREATE TRIGGER `shop_audit`.`entries_bi` BEFORE INSERT ON `shop_audit`.`entries` FOR EACH ROW SET NEW.id = NEW.id + 1",
+            "GRANT SELECT, TRIGGER ON `shop\\_audit`.* TO {user}", "GRANT SELECT ON `shop%`.* TO {user}", "CREATE ROLE 'unrelated_role'",
+            "GRANT SELECT ON `app`.* TO 'unrelated_role'", "GRANT 'unrelated_role' TO {user}", "SET DEFAULT ROLE 'unrelated_role' TO {user}"), () -> {
+            assertThat(privilegeLoad("escaped_role_reader", "shop_audit")).satisfies(load -> {
+                assertThat(load.triggers()).isZero();
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
+            });
+        }, "DROP ROLE 'unrelated_role'", "DROP DATABASE `shop_audit`");
+    }
+
+    /** Under {@code partial_revokes}, MySQL reads a backslash in a schema grant as itself, so a grant on {@code shop\_audit} is not one on {@code shop_audit}. */
+    @Test
+    void underPartialRevokesAnEscapedSchemaGrantIsNotOnTheSchema() throws Exception
+    {
+        withUser("escaped_reader", List.of("SET GLOBAL partial_revokes = ON", "CREATE DATABASE `shop_audit`", "CREATE TABLE `shop_audit`.`entries` (`id` int NOT NULL PRIMARY KEY)",
+            "CREATE TRIGGER `shop_audit`.`entries_bi` BEFORE INSERT ON `shop_audit`.`entries` FOR EACH ROW SET NEW.id = NEW.id + 1",
+            "GRANT SELECT ON *.* TO {user}", "GRANT TRIGGER ON `shop\\_audit`.* TO {user}"), () -> {
+            assertThat(privilegeLoad("escaped_reader", "shop_audit")).satisfies(load -> {
+                assertThat(load.triggers()).isZero();
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
+            });
+        }, "DROP DATABASE `shop_audit`", "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /** In a session with {@code ANSI_QUOTES}, {@code SHOW GRANTS} quotes names in double quotes, and the loader still reads a partial revoke and warns. */
+    @Test
+    void aPartialRevokeListedInDoubleQuotesWarns() throws Exception
+    {
+        withUser("ansi_reader", List.of("SET GLOBAL partial_revokes = ON", "GRANT SELECT, TRIGGER ON *.* TO {user}", "REVOKE TRIGGER ON `definers`.* FROM {user}"), () -> {
+            assertThat(privilegeLoad("ansi_reader", "definers", "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',ANSI_QUOTES')")).satisfies(load -> {
+                assertThat(load.triggers()).isZero();
+                assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
+            });
+        }, "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /** What {@code SHOW GRANTS} lists for the user, whose password is its name, in a session of its own. */
+    private List<String> showGrants(String user) throws SQLException
+    {
+        try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", user, user);
+             Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SHOW GRANTS")) {
+            List<String> lines = new ArrayList<>();
+            while (rs.next()) {
+                lines.add(rs.getString(1));
+            }
+            return lines;
+        }
+    }
+
+    /** What a load of the triggers and events of a schema gives a user: the triggers in the model, and the warnings about each privilege. */
+    private record PrivilegeLoad(int triggers, List<String> triggerWarnings, List<String> eventWarnings)
+    {
+    }
+
+    private static void assertAllTriggersWithoutAWarning(PrivilegeLoad load)
+    {
+        assertThat(load.triggers()).isEqualTo(3);
+        assertThat(load.triggerWarnings()).isEmpty();
+    }
+
+    /**
+     * Loads the triggers and events of the schema as the user, whose password is its name, after the session statements. A session that changes the SQL
+     * mode loads only the triggers and events, whose catalog rows the SQL mode does not change.
+     */
+    private PrivilegeLoad privilegeLoad(String user, String schema, String... session) throws Exception
+    {
+        try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", user, user)) {
+            try (Statement statement = connection.createStatement()) {
+                for (String sql : session) {
+                    statement.execute(sql);
+                }
+            }
+            Set<ObjectKind> kinds = session.length == 0 ? EnumSet.of(ObjectKind.SCHEMA, ObjectKind.TABLE, ObjectKind.TRIGGER, ObjectKind.EVENT)
+                : EnumSet.of(ObjectKind.TRIGGER, ObjectKind.EVENT);
+            List<String> warnings = new ArrayList<>();
+            SchemaModel model = loadWarning(warnings, () -> SchemaLoader.load(connection, LoadOptions.builder().schemas(schema).kinds(kinds).build()));
+            return new PrivilegeLoad(model.objects(Trigger.class).size(), warnings.stream().filter(warning -> warning.contains("TRIGGER privilege")).toList(),
+                warnings.stream().filter(warning -> warning.contains("EVENT privilege")).toList());
+        }
+    }
+
+    /** A load that collects the warnings of the MySQL loader. */
+    @FunctionalInterface
+    private interface Load
+    {
+        SchemaModel load() throws SQLException;
+    }
+
+    private static SchemaModel loadWarning(List<String> warnings, Load load) throws SQLException
+    {
         Handler handler = new Handler()
         {
             @Override
@@ -803,21 +1037,44 @@ abstract class MySqlGoldenSuite
         };
         Logger logger = Logger.getLogger("org.framefork.schema.dump.internal.mysql.MySqlLoader");
         logger.addHandler(handler);
-        try (Connection connection = restricted(); Connection root = root()) {
-            SchemaModel restricted = SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
-            assertThat(restricted.objects(Table.class)).isNotEmpty();
-            assertThat(restricted.objects()).noneMatch(object -> object instanceof Trigger || object instanceof Event);
-            assertThat(warnings).anyMatch(warning -> warning.contains("the TRIGGER privilege on the schema definers"))
-                .anyMatch(warning -> warning.contains("the EVENT privilege on the schema definers"))
-                .anyMatch(warning -> warning.contains("the global SELECT privilege"));
-
-            warnings.clear();
-            SchemaModel full = SchemaLoader.load(root, LoadOptions.builder().schemas("definers").build());
-            assertThat(full.objects(Trigger.class)).hasSize(3);
-            assertThat(full.objects(Event.class)).hasSize(2);
-            assertThat(warnings).isEmpty();
+        try {
+            return load.load();
         } finally {
             logger.removeHandler(handler);
+        }
+    }
+
+    /** A test that throws. */
+    @FunctionalInterface
+    private interface Check
+    {
+        void run() throws Exception;
+    }
+
+    /**
+     * Creates the user, whose password is its name, runs the statements as root with {@code {user}} replaced by the account, runs the check, and then drops
+     * the user and runs the cleanup statements as root, also when a statement or the check fails.
+     */
+    private void withUser(String user, List<String> setup, Check check, String... cleanup) throws Exception
+    {
+        String account = "'" + user + "'@'%'";
+        try (Connection root = root(); Statement statement = root.createStatement()) {
+            statement.execute("CREATE USER " + account + " IDENTIFIED BY '" + user + "'");
+        }
+        try {
+            try (Connection root = root(); Statement statement = root.createStatement()) {
+                for (String sql : setup) {
+                    statement.execute(sql.replace("{user}", account));
+                }
+            }
+            check.run();
+        } finally {
+            try (Connection root = root(); Statement statement = root.createStatement()) {
+                statement.execute("DROP USER " + account);
+                for (String sql : cleanup) {
+                    statement.execute(sql);
+                }
+            }
         }
     }
 
