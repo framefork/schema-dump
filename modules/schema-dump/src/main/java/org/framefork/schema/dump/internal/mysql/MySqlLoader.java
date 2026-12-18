@@ -64,9 +64,10 @@ import org.jspecify.annotations.Nullable;
  * {@link LoadOptions#dependencies()} {@link DependencyLoadMode#LOAD}, the loader also reads what a view needs, as dependencies, with the schemas they are
  * in.
  *
- * <p>A table holds its columns, constraints and indexes as {@code information_schema} describes them. The loader turns on
- * {@code show_gipk_in_create_table_and_information_schema} for its session while it loads, and sets it back after, so a generated invisible primary key
- * is always in the model. It uses {@code java.sql} only; the caller brings the JDBC driver.
+ * <p>A table holds its columns, constraints and indexes as {@code information_schema} describes them. MySQL shows a generated invisible primary key in
+ * {@code SHOW CREATE TABLE} and in every {@code information_schema} table only while {@code show_gipk_in_create_table_and_information_schema} is on, so
+ * the model holds it in all of its facts or in none: {@link LoadOptions#generatedInvisiblePrimaryKeys()} says whether the loader leaves the session's
+ * value alone or sets it while it loads. It uses {@code java.sql} only; the caller brings the JDBC driver.
  *
  * <p>Internal: {@link org.framefork.schema.dump.SchemaLoader} is the API.
  */
@@ -91,22 +92,44 @@ public final class MySqlLoader
     {
     }
 
+    /**
+     * Loads the model, with {@code show_gipk_in_create_table_and_information_schema} set for the session as the options say, and set back after, also when
+     * the load fails. A server without the variable has no generated invisible primary keys, so the loader then sets nothing.
+     */
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
     {
-        // The generated invisible primary key of a table is in information_schema and SHOW CREATE TABLE only when the session shows it.
-        String showGipk = sessionVariable(connection, SHOW_GIPK);
-        if (showGipk == null || showGipk.equals("1")) {
+        String wanted = switch (options.generatedInvisiblePrimaryKeys()) {
+            case SERVER -> null;
+            case SHOW -> "1";
+            case HIDE -> "0";
+        };
+        if (wanted == null) {
             return loadInSession(connection, options);
         }
-        try (Statement statement = connection.createStatement()) {
-            statement.execute("SET SESSION " + SHOW_GIPK + " = ON");
+        String previous = sessionVariable(connection, SHOW_GIPK);
+        if (previous == null || previous.equals(wanted)) {
+            return loadInSession(connection, options);
         }
+        setShowGipk(connection, wanted);
+        SchemaModel model;
         try {
-            return loadInSession(connection, options);
-        } finally {
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("SET SESSION " + SHOW_GIPK + " = " + (showGipk.equals("0") ? "OFF" : "ON"));
+            model = loadInSession(connection, options);
+        } catch (SQLException | RuntimeException e) {
+            try {
+                setShowGipk(connection, previous);
+            } catch (SQLException restoreFailure) {
+                e.addSuppressed(restoreFailure);
             }
+            throw e;
+        }
+        setShowGipk(connection, previous);
+        return model;
+    }
+
+    private static void setShowGipk(Connection connection, String value) throws SQLException
+    {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("SET SESSION " + SHOW_GIPK + " = " + (value.equals("0") ? "OFF" : "ON"));
         }
     }
 

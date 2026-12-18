@@ -24,6 +24,7 @@ public final class LoadOptions
     private final Set<ObjectKind> kinds;
     private final UnreadableDefinitionMode unreadableDefinitions;
     private final DependencyLoadMode dependencies;
+    private final GeneratedInvisiblePrimaryKeyMode generatedInvisiblePrimaryKeys;
     private final List<Pattern> includePatterns;
     private final List<Pattern> excludePatterns;
 
@@ -36,13 +37,14 @@ public final class LoadOptions
         this.kinds = Collections.unmodifiableSet(EnumSet.copyOf(builder.kinds));
         this.unreadableDefinitions = builder.unreadableDefinitions;
         this.dependencies = builder.dependencies;
+        this.generatedInvisiblePrimaryKeys = builder.generatedInvisiblePrimaryKeys;
         this.includePatterns = this.includes.stream().map(Pattern::compile).toList();
         this.excludePatterns = this.excludes.stream().map(Pattern::compile).toList();
     }
 
     /**
      * Every object of the connection's default schemas, without what extensions own, and the objects they need; the load fails on a definition that the
-     * user may not read.
+     * user may not read, and shows MySQL's generated invisible primary keys when the connection's session shows them.
      */
     public static LoadOptions defaults()
     {
@@ -108,6 +110,15 @@ public final class LoadOptions
     }
 
     /**
+     * Whether the loader sees the primary keys that MySQL generates, {@code my_row_id}. {@link GeneratedInvisiblePrimaryKeyMode#SERVER} by default: the
+     * model holds them when the connection's session shows them, as {@code show_gipk_in_create_table_and_information_schema} says. MySQL only.
+     */
+    public GeneratedInvisiblePrimaryKeyMode generatedInvisiblePrimaryKeys()
+    {
+        return generatedInvisiblePrimaryKeys;
+    }
+
+    /**
      * Whether the options select the object: it matches one of the {@link #includes()}, or there are none, and none of the {@link #excludes()}. Schemas are
      * not subject to the patterns: the loader reads the ones {@link #schemas()} names.
      *
@@ -133,20 +144,21 @@ public final class LoadOptions
             && extensionObjects == that.extensionObjects
             && kinds.equals(that.kinds)
             && unreadableDefinitions == that.unreadableDefinitions
-            && dependencies == that.dependencies;
+            && dependencies == that.dependencies
+            && generatedInvisiblePrimaryKeys == that.generatedInvisiblePrimaryKeys;
     }
 
     @Override
     public int hashCode()
     {
-        return Objects.hash(schemas, includes, excludes, extensionObjects, kinds, unreadableDefinitions, dependencies);
+        return Objects.hash(schemas, includes, excludes, extensionObjects, kinds, unreadableDefinitions, dependencies, generatedInvisiblePrimaryKeys);
     }
 
     @Override
     public String toString()
     {
         return "LoadOptions[schemas=" + schemas + ", includes=" + includes + ", excludes=" + excludes + ", extensionObjects=" + extensionObjects + ", kinds="
-            + kinds + ", unreadableDefinitions=" + unreadableDefinitions + ", dependencies=" + dependencies + "]";
+            + kinds + ", unreadableDefinitions=" + unreadableDefinitions + ", dependencies=" + dependencies + ", generatedInvisiblePrimaryKeys=" + generatedInvisiblePrimaryKeys + "]";
     }
 
     /** Builds {@link LoadOptions}. */
@@ -160,6 +172,7 @@ public final class LoadOptions
         private EnumSet<ObjectKind> kinds = EnumSet.allOf(ObjectKind.class);
         private UnreadableDefinitionMode unreadableDefinitions = UnreadableDefinitionMode.FAIL;
         private DependencyLoadMode dependencies = DependencyLoadMode.LOAD;
+        private GeneratedInvisiblePrimaryKeyMode generatedInvisiblePrimaryKeys = GeneratedInvisiblePrimaryKeyMode.SERVER;
 
         private Builder()
         {
@@ -252,6 +265,12 @@ public final class LoadOptions
         public Builder dependencies(DependencyLoadMode mode)
         {
             this.dependencies = Objects.requireNonNull(mode, "mode");
+            return this;
+        }
+
+        public Builder generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode mode)
+        {
+            this.generatedInvisiblePrimaryKeys = Objects.requireNonNull(mode, "mode");
             return this;
         }
 

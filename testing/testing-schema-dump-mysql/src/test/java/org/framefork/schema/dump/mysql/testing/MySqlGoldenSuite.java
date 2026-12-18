@@ -36,6 +36,7 @@ import org.framefork.schema.dump.DefinerMode;
 import org.framefork.schema.dump.DependencyLoadMode;
 import org.framefork.schema.dump.DependencyRenderMode;
 import org.framefork.schema.dump.Event;
+import org.framefork.schema.dump.GeneratedInvisiblePrimaryKeyMode;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.LoadOptions;
@@ -99,6 +100,7 @@ abstract class MySqlGoldenSuite
         DEFAULTS_FIXTURES.put("zero-dates", List.of("zero_dates"));
         DEFAULTS_FIXTURES.put("views-on-views", List.of("views_on_views"));
         DEFAULTS_FIXTURES.put("table-facts", List.of("table_facts"));
+        DEFAULTS_FIXTURES.put("gipk", List.of("gipk"));
     }
 
     /** The account that the definer mode {@code REWRITE} writes in the golden files. */
@@ -117,15 +119,30 @@ abstract class MySqlGoldenSuite
      *
      * @param fixture the fixture, the directory of the golden file
      * @param optionsId names the options, the golden file
-     * @param restricted whether the restricted user dumps instead of root
+     * @param session who dumps, in which session
      */
-    record Case(String fixture, String optionsId, LoadOptions load, RenderOptions render, boolean restricted)
+    record Case(String fixture, String optionsId, LoadOptions load, RenderOptions render, Session session)
     {
 
         static Case of(String fixture, String optionsId, LoadOptions.Builder load, RenderOptions.Builder render)
         {
-            return new Case(fixture, optionsId, load.build(), render.build(), false);
+            return new Case(fixture, optionsId, load.build(), render.build(), Session.ROOT);
         }
+    }
+
+    /** Who dumps, and how the connection sets up its session. */
+    enum Session
+    {
+        ROOT,
+
+        /** The user who may not see the bodies of routines. */
+        RESTRICTED,
+
+        /**
+         * Root in a session that starts with {@code show_gipk_in_create_table_and_information_schema} off, as on a server whose global value is off. The
+         * server of the tests keeps MySQL's default, on.
+         */
+        ROOT_HIDING_GIPK,
     }
 
     /** The kinds that jooq-schema-snapshot loads. */
@@ -200,7 +217,7 @@ abstract class MySqlGoldenSuite
                 render(CodeMode.SIGNATURES, CodeMode.NONE)),
             Case.of("app", "includes-order-and-recalculate_excludes-totals-and-labels",
                 schemas(SCHEMAS).includes("app\\.(order.*|recalculate)").excludes("app\\.(order_totals|orderLabels)"), signatures()),
-            new Case("app", "restricted-user", schemas("app").build(), signatures().build(), true),
+            new Case("app", "restricted-user", schemas("app").build(), signatures().build(), Session.RESTRICTED),
             Case.of("floats", "defaults", schemas("floats"), signatures()),
             Case.of("legacy", "defaults", schemas("legacy"), signatures()),
             Case.of("legacy", "schemas-app-and-legacy", schemas("app", "legacy"), signatures()),
@@ -216,6 +233,13 @@ abstract class MySqlGoldenSuite
             Case.of("definers", "schema-dump-defaults_without-stored-sql-modes", LoadOptions.builder().schemas("definers"), RenderOptions.builder().storedSqlModes(false))));
         for (Map.Entry<String, List<String>> fixture : DEFAULTS_FIXTURES.entrySet()) {
             cases.add(Case.of(fixture.getKey(), "schema-dump-defaults", LoadOptions.builder().schemas(fixture.getValue()), RenderOptions.builder()));
+        }
+        // Each mode of the generated invisible primary keys in a session that shows them and in one that hides them.
+        for (GeneratedInvisiblePrimaryKeyMode mode : GeneratedInvisiblePrimaryKeyMode.values()) {
+            for (Session session : List.of(Session.ROOT, Session.ROOT_HIDING_GIPK)) {
+                cases.add(new Case("gipk", "gipk-" + mode.name().toLowerCase(Locale.ROOT) + (session == Session.ROOT ? "_session-shows-gipk" : "_session-hides-gipk"),
+                    LoadOptions.builder().schemas("gipk").generatedInvisiblePrimaryKeys(mode).build(), RenderOptions.defaults(), session));
+            }
         }
         return cases;
     }
@@ -280,6 +304,7 @@ abstract class MySqlGoldenSuite
             load(statement, "zero-dates");
             load(statement, "views-on-views");
             load(statement, "table-facts");
+            load(statement, "gipk");
             for (String fixture : extraFixtures()) {
                 load(statement, fixture);
             }
@@ -910,7 +935,11 @@ abstract class MySqlGoldenSuite
 
     String dump(Case each) throws SQLException
     {
-        try (Connection connection = each.restricted() ? DriverManager.getConnection(container.getJdbcUrl(), RESTRICTED_USER, RESTRICTED_USER) : root()) {
+        try (Connection connection = switch (each.session()) {
+            case ROOT -> root();
+            case RESTRICTED -> restricted();
+            case ROOT_HIDING_GIPK -> rootHidingGipk();
+        }) {
             return dump(connection, each.load(), each.render());
         }
     }
@@ -923,6 +952,82 @@ abstract class MySqlGoldenSuite
     Connection root() throws SQLException
     {
         return DriverManager.getConnection(container.getJdbcUrl(), "root", container.getPassword());
+    }
+
+    /** Root in a session that starts with {@code show_gipk_in_create_table_and_information_schema} off, see {@link Session#ROOT_HIDING_GIPK}. */
+    Connection rootHidingGipk() throws SQLException
+    {
+        String url = container.getJdbcUrl();
+        return DriverManager.getConnection(url + (url.contains("?") ? "&" : "?") + "sessionVariables=" + SHOW_GIPK + "=OFF", "root", container.getPassword());
+    }
+
+    private static final String SHOW_GIPK = "show_gipk_in_create_table_and_information_schema";
+
+    private static String showGipk(Connection connection) throws SQLException
+    {
+        try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT @@SESSION." + SHOW_GIPK)) {
+            assertThat(rs.next()).isTrue();
+            return rs.getString(1);
+        }
+    }
+
+    /**
+     * In every mode and session, the generated invisible primary key of {@code gipk.readings} is in the statement, the columns, the constraints, the
+     * indexes and the {@code AUTO_INCREMENT} counter of the model, or in none of them: in the mode show, in the mode server when the session shows it, and
+     * never in the mode hide. The invisible key that the statement of {@code gipk.sensors} creates is in every one.
+     */
+    @Test
+    void theGeneratedInvisiblePrimaryKeyIsInEveryFactOfTheTableOrInNone() throws Exception
+    {
+        for (Session session : List.of(Session.ROOT, Session.ROOT_HIDING_GIPK)) {
+            for (GeneratedInvisiblePrimaryKeyMode mode : GeneratedInvisiblePrimaryKeyMode.values()) {
+                String as = mode + " in the session " + session;
+                boolean shown = mode == GeneratedInvisiblePrimaryKeyMode.SHOW || (mode == GeneratedInvisiblePrimaryKeyMode.SERVER && session == Session.ROOT);
+                List<Table> tables;
+                try (Connection connection = session == Session.ROOT ? root() : rootHidingGipk()) {
+                    tables = SchemaLoader.load(connection, LoadOptions.builder().schemas("gipk").generatedInvisiblePrimaryKeys(mode).build()).objects(Table.class);
+                }
+                Map<String, Table> byName = tables.stream().collect(Collectors.toMap(table -> table.name().toString(), table -> table));
+                Table readings = byName.get("gipk.readings");
+                assertThat(readings.columns()).as(as).extracting(column -> column.name().name())
+                    .isEqualTo(shown ? List.of("my_row_id", "sensor", "taken_at", "value") : List.of("sensor", "taken_at", "value"));
+                assertThat(readings.constraints()).as(as).extracting(constraint -> constraint.name().name())
+                    .isEqualTo(shown ? List.of("PRIMARY", "readings_sensor_taken_at", "readings_sensor") : List.of("readings_sensor_taken_at", "readings_sensor"));
+                assertThat(readings.indexes()).as(as).extracting(index -> index.name().name())
+                    .isEqualTo(shown ? List.of("PRIMARY", "readings_sensor_taken_at", "readings_taken_at") : List.of("readings_sensor_taken_at", "readings_taken_at"));
+                assertThat(readings.showCreate()).as(as).satisfies(create -> assertThat(create.contains("my_row_id")).isEqualTo(shown));
+                assertThat(readings.autoIncrement()).as(as).isEqualTo(shown ? 3L : null);
+                assertThat(byName.get("gipk.sensors").columns()).as(as).first().satisfies(column -> assertThat(column.name().name()).isEqualTo("id"))
+                    .satisfies(column -> assertThat(column.invisible()).isTrue());
+                tables.forEach(MySqlGoldenSuite::assertFactsInShowCreateTable);
+            }
+        }
+    }
+
+    /**
+     * The mode server leaves the session variable as it is. The modes show and hide set it while they load and set it back after, also when the load
+     * fails, here on the routines that the restricted user may not read.
+     */
+    @Test
+    void theLoaderLeavesTheSessionAsItWas() throws Exception
+    {
+        for (Session session : List.of(Session.ROOT, Session.ROOT_HIDING_GIPK)) {
+            try (Connection connection = session == Session.ROOT ? root() : rootHidingGipk()) {
+                String before = showGipk(connection);
+                assertThat(before).as(session.name()).isEqualTo(session == Session.ROOT ? "1" : "0");
+                for (GeneratedInvisiblePrimaryKeyMode mode : GeneratedInvisiblePrimaryKeyMode.values()) {
+                    SchemaLoader.load(connection, LoadOptions.builder().schemas("gipk").generatedInvisiblePrimaryKeys(mode).build());
+                    assertThat(showGipk(connection)).as(mode + " in the session " + session).isEqualTo(before);
+                }
+            }
+        }
+        try (Connection connection = restricted()) {
+            for (GeneratedInvisiblePrimaryKeyMode mode : GeneratedInvisiblePrimaryKeyMode.values()) {
+                assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app").generatedInvisiblePrimaryKeys(mode).build()))
+                    .as(mode.name()).isInstanceOf(SQLException.class).hasMessageContaining("SHOW_ROUTINE");
+                assertThat(showGipk(connection)).as(mode + " after a failed load").isEqualTo("1");
+            }
+        }
     }
 
     /** Runs a fixture file one statement at a time, without its comment lines. */

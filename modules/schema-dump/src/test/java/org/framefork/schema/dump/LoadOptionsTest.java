@@ -20,8 +20,10 @@ class LoadOptionsTest
         assertThat(options.kinds()).containsExactlyInAnyOrder(ObjectKind.values());
         assertThat(options.unreadableDefinitions()).isEqualTo(UnreadableDefinitionMode.FAIL);
         assertThat(options.dependencies()).isEqualTo(DependencyLoadMode.LOAD);
+        assertThat(options.generatedInvisiblePrimaryKeys()).isEqualTo(GeneratedInvisiblePrimaryKeyMode.SERVER);
         assertThat(options).hasToString("LoadOptions[schemas=[], includes=[], excludes=[], extensionObjects=false, kinds=[SCHEMA, TYPE, DOMAIN, SEQUENCE, TABLE, FUNCTION,"
-            + " PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, TRIGGER, RULE, EVENT], unreadableDefinitions=FAIL, dependencies=LOAD]");
+            + " PROCEDURE, VIEW, MATERIALIZED_VIEW, EXTENSION, FOREIGN_DATA_WRAPPER, FOREIGN_SERVER, TRIGGER, RULE, EVENT], unreadableDefinitions=FAIL, dependencies=LOAD,"
+            + " generatedInvisiblePrimaryKeys=SERVER]");
     }
 
     @Test
@@ -53,6 +55,11 @@ class LoadOptionsTest
             .isEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).dependencies(DependencyLoadMode.IGNORE).build())
             .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).build())
             .isNotEqualTo(LoadOptions.builder().kinds(ObjectKind.TABLE).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
+        assertThat(LoadOptions.builder().generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.HIDE).build())
+            .isEqualTo(LoadOptions.builder().generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.HIDE).build())
+            .hasSameHashCodeAs(LoadOptions.builder().generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.HIDE).build())
+            .isNotEqualTo(LoadOptions.builder().generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.SHOW).build())
+            .isNotEqualTo(LoadOptions.defaults());
     }
 
     @Test
@@ -69,5 +76,6 @@ class LoadOptionsTest
         assertThatThrownBy(() -> LoadOptions.builder().kinds(java.util.Arrays.asList(ObjectKind.TABLE, null))).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> LoadOptions.builder().unreadableDefinitions(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> LoadOptions.builder().dependencies(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> LoadOptions.builder().generatedInvisiblePrimaryKeys(null)).isInstanceOf(NullPointerException.class);
     }
 }
