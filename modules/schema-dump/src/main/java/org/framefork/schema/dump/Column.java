@@ -22,6 +22,7 @@ import org.jspecify.annotations.Nullable;
  * @param local whether a PostgreSQL table defines the column itself, and not only inherits it from a parent; true for any other column
  * @param notNullConstraint the {@code NOT NULL} constraint of a PostgreSQL 18 table's column, which has a name; null without one, and before PostgreSQL 18
  * @param invisible whether a MySQL column is {@code INVISIBLE}, so {@code SELECT *} leaves it out, as the generated invisible primary key {@code my_row_id} is
+ *     when the model holds it, see {@link LoadOptions#generatedInvisiblePrimaryKeys()}
  * @param autoIncrement whether a MySQL column is {@code AUTO_INCREMENT}
  * @param onUpdate the expression that a MySQL column takes on every update, {@code ON UPDATE}, such as {@code CURRENT_TIMESTAMP(3)}, or null
  * @param defaultExpression whether a MySQL column's {@link #defaultValue()} is an expression, such as {@code CURRENT_TIMESTAMP(6)} or {@code uuid()}, and

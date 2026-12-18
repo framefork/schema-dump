@@ -73,6 +73,7 @@ The load options decide which objects the loader reads. They never decide how th
 | `unreadableDefinitions` | `FAIL` | `FAIL` stops the load and names every object whose definition the user may not read, with the missing privilege. `SIGNATURES` keeps such an object with its signature only. |
 | `dependencies` | `LOAD` | `LOAD` also reads the objects that the selected ones need, and marks them as dependencies. `IGNORE` leaves them out. |
 | `extensionObjects` | `false` | PostgreSQL only: whether to read the objects that extensions own. |
+| `generatedInvisiblePrimaryKeys` | `SERVER` | MySQL only: whether the model holds the primary keys that MySQL generates, `my_row_id`, see below. `SERVER` leaves the session as the connection has it. `SHOW` and `HIDE` turn `show_gipk_in_create_table_and_information_schema` on or off for the session while the loader reads, and set it back after. |
 
 On PostgreSQL, the kinds `EXTENSION`, `FOREIGN_DATA_WRAPPER`, `FOREIGN_SERVER`, `TRIGGER` and `RULE` select the extensions of the schemas, the triggers and rules of the tables and views
 that the patterns select, and the foreign servers that their foreign tables use with the wrappers of those servers. The patterns match an extension by `schema.extension`. The loader leaves
@@ -84,6 +85,12 @@ A dependency is an object that a selected object needs, while the options do not
 the domains of the loaded columns and domains. On MySQL these are the tables, views and functions that a selected view's select reads and calls, with their schemas; MySQL's
 `VIEW_ROUTINE_USAGE` does not list a function of another schema that a view calls, so the loader does not see that edge. With `FUNCTION` or `PROCEDURE` but without `SCHEMA` in the kinds,
 the MySQL loader still reads the schemas as dependencies, because the routines take their default collation from them.
+
+MySQL generates an invisible primary key `my_row_id` for a table created without a primary key while `sql_generate_invisible_primary_key` is on. It shows that key in `SHOW CREATE TABLE`
+and `information_schema` only while the session variable `show_gipk_in_create_table_and_information_schema` is on, and hides the table's `AUTO_INCREMENT` counter with it. The variable is on by
+default. With `SERVER`, the model and the file show the keys as the server shows them to its clients; a connection can set its own value, such as with the Connector/J property
+`sessionVariables=show_gipk_in_create_table_and_information_schema=OFF`. A file without a key creates the table without it, unless the server that loads the file generates it again. An
+invisible column that the table's own statement creates is no generated key, and every mode shows it.
 
 ### Render options
 
@@ -181,7 +188,8 @@ order is not specified; only the renderer sorts.
 
 A MySQL table holds its `SHOW CREATE TABLE` text, which the renderer writes, and its columns, constraints and indexes from `information_schema`: per column whether it is invisible or
 auto-increment, its default and whether that is an expression, its `ON UPDATE` and its generation; per constraint its columns, and for a foreign key the referenced table and columns;
-per index its columns, prefixes, expressions and order, whether it is unique, its type, visibility and comment.
+per index its columns, prefixes, expressions and order, whether it is unique, its type, visibility and comment. A generated invisible primary key is in all of these or in none of them, as
+the `generatedInvisiblePrimaryKeys` load option says.
 
 The model types are records. Any 0.x minor version may add, rename or remove a component, or add a type. If your code reads or builds a model, pin an exact version of schema-dump.
 

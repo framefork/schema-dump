@@ -7,8 +7,9 @@ import org.jspecify.annotations.Nullable;
  * A table: an ordinary, partitioned or foreign one.
  *
  * <p>On MySQL, the loader reads the statement that {@code SHOW CREATE TABLE} prints and the facts of its table options, and the columns, constraints and
- * indexes from {@code information_schema}. The parents are empty, as MySQL has no table inheritance and a partition is no table of its own. The
- * {@link #type()} is {@link Type#PARTITIONED} for a partitioned table and {@link Type#ORDINARY} otherwise; {@link #partition()} is false and
+ * indexes from {@code information_schema}. A primary key that MySQL generated, {@code my_row_id}, is in the statement, the columns, the constraints and the
+ * indexes, or in none of them, as {@link LoadOptions#generatedInvisiblePrimaryKeys()} says. The parents are empty, as MySQL has no table inheritance and
+ * a partition is no table of its own. The {@link #type()} is {@link Type#PARTITIONED} for a partitioned table and {@link Type#ORDINARY} otherwise; {@link #partition()} is false and
  * {@link #partitionBound()} and {@link #partitionKey()} are null, as the statement holds the partitioning.
  *
  * @param name the table's schema and name
