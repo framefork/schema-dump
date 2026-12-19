@@ -49,5 +49,11 @@ public record LoadWarning(Kind kind, @Nullable String schema, @Nullable ObjectKi
          * select reads.
          */
         MISSING_GLOBAL_SELECT_PRIVILEGE,
+        /**
+         * {@code SHOW GRANTS} confirms none of the MySQL privileges that show the user every routine of a schema, {@code EXECUTE}, {@code CREATE ROUTINE}
+         * or {@code ALTER ROUTINE} on it or globally, or the global {@code SHOW_ROUTINE} or {@code SELECT}, so the model may lack some of its functions and
+         * procedures. A grant on single routines does not count.
+         */
+        MISSING_ROUTINE_PRIVILEGE,
     }
 }

@@ -171,6 +171,7 @@ public final class MySqlLoader
             }
             if (withRoutines) {
                 objects.addAll(routines(connection, schema, selects, false));
+                warnUnlessRoutinesShown(options, grants, schema);
             }
             if (kinds.contains(ObjectKind.TRIGGER)) {
                 objects.addAll(triggers(connection, grants, schema, options));
@@ -179,11 +180,12 @@ public final class MySqlLoader
                 objects.addAll(events(connection, grants, schema, options));
             }
         }
+        // Without the global SELECT, a view's edges to other schemas are missing in every dependency mode, and the load order follows them.
+        if (objects.stream().anyMatch(object -> object instanceof View view && view.definition() != null)) {
+            warnUnlessPrivileged(options, grants, LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE, null, "SELECT", "MySQL does not show a user without it the tables"
+                + " and views of other schemas that a view's select reads, so the model may lack the objects that the views need from them");
+        }
         if (options.dependencies() == DependencyLoadMode.LOAD) {
-            if (objects.stream().anyMatch(object -> object instanceof View view && view.definition() != null)) {
-                warnUnlessPrivileged(options, grants, LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE, null, "SELECT", "MySQL does not show a user without it the tables and views of other schemas that a view's select"
-                    + " reads, so the model may lack the objects that the views need from them");
-            }
             objects.addAll(dependencies(connection, objects, options));
         }
         if (options.unreadableDefinitions() == UnreadableDefinitionMode.FAIL) {
@@ -830,8 +832,8 @@ public final class MySqlLoader
             }
         }
         // The count is of the whole schema, before the includes and excludes, as it tells which of the schema's tables the user has the privilege on.
-        warnUnlessPrivileged(options, grants, LoadWarning.Kind.MISSING_TRIGGER_PRIVILEGE, schema, "TRIGGER", "MySQL shows a user only the triggers of the tables on which it has the privilege, and says nothing of the"
-            + " others. MySQL showed this user " + visible + (visible == 1 ? " trigger" : " triggers") + " in the whole schema, so the model may lack some");
+        warnUnlessPrivileged(options, grants, LoadWarning.Kind.MISSING_TRIGGER_PRIVILEGE, schema, "TRIGGER", "MySQL shows a user only the triggers of the tables on"
+            + " which it has the privilege, and says nothing of the others. MySQL showed this user " + visible + (visible == 1 ? " trigger" : " triggers") + " in the whole schema, so the model may lack some");
         List<Trigger> result = new ArrayList<>();
         for (TriggerRow row : rows) {
             Definition definition;
@@ -927,6 +929,27 @@ public final class MySqlLoader
         }
         options.warnings().accept(new LoadWarning(kind, schema, null, null, "SHOW GRANTS lists no " + privilege + " privilege on the schema " + schema + " for this user, globally, on a"
             + " matching schema pattern or from an active role. " + consequence + ". Grant the user the privilege on the schema"));
+    }
+
+    /**
+     * Warns when {@code SHOW GRANTS} lists none of the privileges that show the user every routine of the schema: {@code EXECUTE}, {@code CREATE ROUTINE}
+     * or {@code ALTER ROUTINE} on the schema or globally, or the global {@code SHOW_ROUTINE} or {@code SELECT}. MySQL shows a user without them only the
+     * routines it defined or holds a grant on, and says nothing of the others. A grant on single routines does not count, so the warning may come though
+     * MySQL shows every routine. A partial revoke of {@code SELECT} on the schema takes the global one away, and a grant of {@code SELECT} on the schema
+     * shows no routines; {@code SHOW_ROUTINE} is a dynamic privilege, which no partial revoke takes from one schema.
+     */
+    private static void warnUnlessRoutinesShown(LoadOptions options, SessionGrants grants, String schema) throws SQLException
+    {
+        MySqlGrants granted = grants.get();
+        if (Stream.of("EXECUTE", "CREATE ROUTINE", "ALTER ROUTINE").anyMatch(privilege -> granted.hasOn(privilege, schema))
+            || granted.hasGlobal("SHOW_ROUTINE") || granted.hasGlobalOn("SELECT", schema)) {
+            return;
+        }
+        options.warnings().accept(new LoadWarning(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE, schema, null, null, "SHOW GRANTS lists no EXECUTE, CREATE ROUTINE or ALTER"
+            + " ROUTINE privilege on the schema " + schema + " for this user, globally, on a matching schema pattern or from an active role, nor the global SHOW_ROUTINE"
+            + " privilege, nor a global SELECT privilege that no partial revoke takes from the schema."
+            + " MySQL shows a user without them only the routines it defined or holds a grant on, and says nothing of the others, so the model may lack some of the"
+            + " schema's functions and procedures. Grant the user the EXECUTE privilege on the schema"));
     }
 
     /** The grants of the current user, with those of its active roles, read once per load when a check first needs them. A user may always list its own grants. */

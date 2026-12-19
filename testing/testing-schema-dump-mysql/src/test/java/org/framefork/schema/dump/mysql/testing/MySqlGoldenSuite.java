@@ -814,7 +814,7 @@ abstract class MySqlGoldenSuite
                 .warnings(received::add).build()));
             assertThat(logged).isEmpty();
             assertThat(received).extracting(LoadWarning::kind).containsExactlyInAnyOrder(LoadWarning.Kind.MISSING_TRIGGER_PRIVILEGE, LoadWarning.Kind.MISSING_EVENT_PRIVILEGE,
-                LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+                LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE, LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
 
             List<LogRecord> records = new ArrayList<>();
             Handler handler = new Handler()
@@ -848,6 +848,76 @@ abstract class MySqlGoldenSuite
             });
             assertThat(records).extracting(LogRecord::getMessage).containsExactlyInAnyOrderElementsOf(received.stream().map(LoadWarning::message).toList());
         }
+    }
+
+    /**
+     * Without the global {@code SELECT}, the loader warns whenever the model holds the select of a view, also with the dependency mode ignore; without the
+     * select of any view, it does not.
+     */
+    @Test
+    void theGlobalSelectWarningComesWithTheSelectsOfViewsInEveryDependencyMode() throws Exception
+    {
+        for (DependencyLoadMode mode : DependencyLoadMode.values()) {
+            assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("definers").dependencies(mode)))
+                .as(mode.name()).contains(LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+            assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("definers").dependencies(mode).kinds(ObjectKind.TABLE)))
+                .as(mode + " without views").doesNotContain(LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+        }
+        assertThat(warningKinds("root", LoadOptions.builder().schemas("definers").dependencies(DependencyLoadMode.IGNORE))).isEmpty();
+    }
+
+    /**
+     * A user with {@code SELECT} and {@code SHOW VIEW} on the schema alone, directly or from a role, gets a warning when the kinds hold functions or
+     * procedures, as MySQL may hide routines from it; {@code EXECUTE} on the schema or the global {@code SHOW_ROUTINE} needs no warning, and neither does a
+     * load without routines.
+     */
+    @Test
+    void theRoutineWarningComesUnlessAPrivilegeShowsEveryRoutineOfTheSchema() throws Exception
+    {
+        LoadOptions.Builder functions = LoadOptions.builder().schemas("definers").kinds(ObjectKind.FUNCTION);
+        assertThat(warningKinds(RESTRICTED_USER, functions)).containsExactly(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+        assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("definers").kinds(ObjectKind.TABLE, ObjectKind.VIEW)))
+            .doesNotContain(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+        assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("app").kinds(ObjectKind.FUNCTION, ObjectKind.PROCEDURE))).isEmpty();
+        withUser("role_routine_reader", List.of("CREATE ROLE 'view_reader_role'", "GRANT SELECT, SHOW VIEW ON `definers`.* TO 'view_reader_role'",
+            "GRANT 'view_reader_role' TO {user}", "SET DEFAULT ROLE 'view_reader_role' TO {user}"), () -> {
+            assertThat(warningKinds("role_routine_reader", functions)).containsExactly(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+        }, "DROP ROLE 'view_reader_role'");
+        withUser("show_routine_reader", List.of("GRANT SELECT, SHOW VIEW ON `definers`.* TO {user}", "GRANT SHOW_ROUTINE ON *.* TO {user}"), () -> {
+            assertThat(warningKinds("show_routine_reader", functions)).isEmpty();
+        });
+        withUser("execute_reader", List.of("GRANT SELECT, SHOW VIEW, EXECUTE ON `definers`.* TO {user}"), () -> {
+            assertThat(warningKinds("execute_reader", functions)).isEmpty();
+        });
+        withUser("global_select_reader", List.of("GRANT SELECT ON *.* TO {user}"), () -> {
+            assertThat(warningKinds("global_select_reader", functions)).isEmpty();
+        });
+        // MySQL shows the user the schema, through SHOW VIEW, but none of its routines.
+        withUser("revoked_routine_reader", List.of("SET GLOBAL partial_revokes = ON", "GRANT SELECT ON *.* TO {user}", "REVOKE SELECT ON `definers`.* FROM {user}",
+            "GRANT SHOW VIEW ON `definers`.* TO {user}"), () -> {
+            List<LoadWarning> received = new ArrayList<>();
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "revoked_routine_reader",
+                "revoked_routine_reader")) {
+                SchemaModel model = SchemaLoader.load(connection, functions.unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+                assertThat(model.objects(Routine.class)).isEmpty();
+            }
+            assertThat(received).singleElement().satisfies(warning -> {
+                assertThat(warning.kind()).isEqualTo(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+                assertThat(warning.schema()).isEqualTo("definers");
+                assertThat(warning.object()).isNull();
+            });
+        }, "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /** The kinds of the warnings of a load of signatures by the user, whose password is its name, or by root. */
+    private List<LoadWarning.Kind> warningKinds(String user, LoadOptions.Builder options) throws SQLException
+    {
+        List<LoadWarning> received = new ArrayList<>();
+        try (Connection connection = user.equals("root") ? root() : DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/",
+            user, user)) {
+            SchemaLoader.load(connection, options.unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+        }
+        return received.stream().map(LoadWarning::kind).toList();
     }
 
     /**
