@@ -120,6 +120,22 @@ final class MySqlGrants
     }
 
     /**
+     * Whether the user has the global privilege on the schema: it has it globally, no partial revoke takes it away from the schema, and no {@code REVOKE}
+     * line was left unread. Unlike {@link #hasOn(String, String)}, a grant on the schema does not count, for a privilege that shows more globally than on
+     * the schema, such as {@code SELECT} for routines.
+     */
+    boolean hasGlobalOn(String privilege, String schema)
+    {
+        return !unreadRevoke && !covers(revoked.getOrDefault(schema, Set.of()), privilege) && hasGlobal(privilege);
+    }
+
+    /** Whether the user has the global privilege on every schema: it has it globally, no partial revoke takes it away from any, and no {@code REVOKE} line was left unread. */
+    boolean hasGlobalEverywhere(String privilege)
+    {
+        return !unreadRevoke && revoked.values().stream().noneMatch(privileges -> covers(privileges, privilege)) && hasGlobal(privilege);
+    }
+
+    /**
      * Whether the user has the privilege on the schema. A partial revoke takes it away whatever else grants it. When another role's grant on the schema
      * lifts the revoke, {@code SHOW GRANTS} lists no revoke; when it lists both lines, which happens for a schema name with {@code _}, MySQL hides the
      * schema's objects. Else the global privilege gives it, and else the schema grants: an exact one that matches alone counts, and without one, every

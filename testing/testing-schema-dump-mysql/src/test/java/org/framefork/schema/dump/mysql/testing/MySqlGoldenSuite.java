@@ -960,6 +960,37 @@ abstract class MySqlGoldenSuite
     }
 
     /**
+     * A partial revoke of the global {@code SELECT} on one schema hides from the user the tables of that schema that a view of another schema reads, so the
+     * loader warns as without the global {@code SELECT}; without the revoke, the model holds the table and the loader does not warn.
+     */
+    @Test
+    void aPartialRevokeOfTheGlobalSelectWarnsOfTheTablesThatViewsRead() throws Exception
+    {
+        withUser("revoked_selector", List.of("SET GLOBAL partial_revokes = ON", "GRANT SELECT, SHOW VIEW ON *.* TO {user}", "REVOKE SELECT, SHOW VIEW ON `app`.* FROM {user}"), () -> {
+            List<LoadWarning> received = new ArrayList<>();
+            SchemaModel model;
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "revoked_selector", "revoked_selector")) {
+                model = SchemaLoader.load(connection, LoadOptions.builder().schemas("extras").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+            }
+            assertThat(model.objects(Table.class)).noneMatch(table -> table.name().is("app", "order_items"));
+            assertThat(received).filteredOn(warning -> warning.kind() == LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE).singleElement().satisfies(warning -> {
+                assertThat(warning.schema()).isNull();
+                assertThat(warning.object()).isNull();
+                assertThat(warning.message()).startsWith("SHOW GRANTS lists the global SELECT privilege for this user, but also a partial revoke of it on some schemas");
+            });
+        }, "SET GLOBAL partial_revokes = OFF");
+        withUser("global_selector", List.of("GRANT SELECT, SHOW VIEW ON *.* TO {user}"), () -> {
+            List<LoadWarning> received = new ArrayList<>();
+            SchemaModel model;
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "global_selector", "global_selector")) {
+                model = SchemaLoader.load(connection, LoadOptions.builder().schemas("extras").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+            }
+            assertThat(model.objects(Table.class)).anyMatch(table -> table.name().is("app", "order_items"));
+            assertThat(received).extracting(LoadWarning::kind).doesNotContain(LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+        });
+    }
+
+    /**
      * A partial revoke in one role and a schema grant of the same privileges in another role, both active: MySQL merges the roles so that the schema grant
      * lifts the revoke. {@code SHOW GRANTS} lists no {@code REVOKE}, MySQL shows the user the triggers, and the loader does not warn. For a schema name with
      * {@code _}, see {@link #aPartialRevokeStaysBesideASchemaGrantOfAnotherRoleOnANameWithAnUnderscore()}.

@@ -151,6 +151,32 @@ class MySqlGrantsTest
     }
 
     @Test
+    void aGlobalPrivilegeCountsOnASchemaAndEverywhereOnlyWithoutAPartialRevoke()
+    {
+        MySqlGrants grants = MySqlGrants.parse(List.of(
+            "GRANT SELECT, SHOW VIEW, TRIGGER ON *.* TO `reader`@`%`",
+            "GRANT EXECUTE ON `shop`.* TO `reader`@`%`",
+            "REVOKE SELECT, SHOW VIEW ON `secrets`.* FROM `reader`@`%`"), true);
+
+        assertThat(grants.hasGlobalOn("SELECT", "shop")).isTrue();
+        assertThat(grants.hasGlobalOn("SELECT", "secrets")).isFalse();
+        assertThat(grants.hasGlobalOn("EXECUTE", "shop")).isFalse();
+        assertThat(grants.hasGlobalEverywhere("SELECT")).isFalse();
+        assertThat(grants.hasGlobalEverywhere("TRIGGER")).isTrue();
+        assertThat(grants.hasGlobalEverywhere("EXECUTE")).isFalse();
+    }
+
+    @Test
+    void aRevokeThatDoesNotParseKeepsAGlobalPrivilegeFromCountingOnASchemaOrEverywhere()
+    {
+        MySqlGrants grants = MySqlGrants.parse(List.of("GRANT SELECT ON *.* TO `reader`@`%`", "REVOKE SELECT ON my shop.* FROM `reader`@`%`"), true);
+
+        assertThat(grants.hasGlobal("SELECT")).isTrue();
+        assertThat(grants.hasGlobalOn("SELECT", "other")).isFalse();
+        assertThat(grants.hasGlobalEverywhere("SELECT")).isFalse();
+    }
+
+    @Test
     void ignoresTableAndProxyGrants()
     {
         MySqlGrants grants = MySqlGrants.parse(List.of(

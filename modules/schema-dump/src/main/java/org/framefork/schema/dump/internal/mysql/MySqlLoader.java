@@ -908,19 +908,21 @@ public final class MySqlLoader
      * tables does not count.
      *
      * @param kind the kind of the warning
-     * @param schema the schema, or null for the global privilege alone
+     * @param schema the schema, or null for the global privilege alone, which a partial revoke on any schema takes away
      * @param consequence what MySQL does without the privilege, and what the model may lack, as a sentence without its full stop
      */
     private static void warnUnlessPrivileged(LoadOptions options, SessionGrants grants, LoadWarning.Kind kind, @Nullable String schema, String privilege, String consequence)
         throws SQLException
     {
         MySqlGrants granted = grants.get();
-        if (schema == null ? granted.hasGlobal(privilege) : granted.hasOn(privilege, schema)) {
+        if (schema == null ? granted.hasGlobalEverywhere(privilege) : granted.hasOn(privilege, schema)) {
             return;
         }
         if (schema == null) {
-            options.warnings().accept(new LoadWarning(kind, null, null, null, "SHOW GRANTS lists no global " + privilege + " privilege for this user, neither directly nor from an active"
-                + " role. " + consequence + ". Grant the user the privilege on every schema"));
+            String listed = granted.hasGlobal(privilege) ? "SHOW GRANTS lists the global " + privilege + " privilege for this user, but also a partial revoke of it on"
+                + " some schemas or a REVOKE line that the loader cannot read" : "SHOW GRANTS lists no global " + privilege + " privilege for this user, neither directly nor from"
+                + " an active role";
+            options.warnings().accept(new LoadWarning(kind, null, null, null, listed + ". " + consequence + ". Grant the user the privilege on every schema"));
             return;
         }
         options.warnings().accept(new LoadWarning(kind, schema, null, null, "SHOW GRANTS lists no " + privilege + " privilege on the schema " + schema + " for this user, globally, on a"
