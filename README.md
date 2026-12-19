@@ -55,7 +55,8 @@ the target, so a failed render never leaves half a file. `SchemaRenderer.render(
 
 Errors:
 
-- The loader throws `SQLException` when the database refuses a query, or when the user may not read a definition that the options ask for.
+- The loader throws `SQLException` when the database refuses a query. When the user may not read a definition that the options ask for, it throws `UnreadableDefinitionsException`, an
+  `SQLException` whose `unreadableDefinitions()` lists each such object with its name, kind and the privileges it lacks, so a caller can write its own advice without parsing the message.
 - The renderer throws `SchemaRenderException`, an `IllegalArgumentException`, when the options and the model do not make a file. An example is a view whose select the model does not hold, with
   the view mode `FULL`. The message names the object and what to change. When a reference points to an object that the model does not hold, or when the dependency mode `FAIL` finds dependency
   objects, `missingDependencies()` lists each unsatisfied edge as the object and its reference, so a caller can report one line per edge.

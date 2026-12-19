@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -29,6 +30,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DatabaseObject;
@@ -54,6 +56,7 @@ import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
+import org.framefork.schema.dump.UnreadableDefinitionsException;
 import org.framefork.schema.dump.View;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -1314,17 +1317,24 @@ abstract class MySqlGoldenSuite
     void aUserWhoMayNotSeeDefinitionsCannotLoadThemByDefault() throws Exception
     {
         try (Connection connection = restricted()) {
-            // What the user may not read, as a load of signatures shows it.
-            List<String> unreadable = SchemaLoader.load(connection, schemas("app").build()).objects().stream().filter(object -> !object.definitionReadable())
-                .map(object -> object instanceof View ? "the view " + object.name() + " (SHOW VIEW)"
-                    : "the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name() + " (SHOW_ROUTINE)")
-                .sorted().toList();
+            // What the user may not read, as a load of signatures shows it, in the order of the message.
+            Map<String, UnreadableDefinitionsException.UnreadableDefinition> expected = new TreeMap<>();
+            for (DatabaseObject object : SchemaLoader.load(connection, schemas("app").build()).objects()) {
+                if (!object.definitionReadable()) {
+                    String privilege = object instanceof View ? "SHOW VIEW" : "SHOW_ROUTINE";
+                    expected.put("the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name() + " (" + privilege + ")",
+                        new UnreadableDefinitionsException.UnreadableDefinition(object.name(), object.kind(), List.of(privilege)));
+                }
+            }
 
-            assertThat(unreadable).contains("the procedure app.close_orders (SHOW_ROUTINE)", "the view app.order_totals (SHOW VIEW)", "the function app.recalculate (SHOW_ROUTINE)");
+            assertThat(expected.keySet()).contains("the procedure app.close_orders (SHOW_ROUTINE)", "the view app.order_totals (SHOW VIEW)", "the function app.recalculate (SHOW_ROUTINE)");
             assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app").build()))
                 .isInstanceOf(SQLException.class)
-                .hasMessage("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in parentheses, leave"
-                    + " the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures");
+                .hasMessage("MySQL does not show this user the definitions of " + String.join(", ", expected.keySet()) + ". Grant the user the privileges in parentheses,"
+                    + " leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures")
+                .asInstanceOf(InstanceOfAssertFactories.throwable(UnreadableDefinitionsException.class))
+                .extracting(UnreadableDefinitionsException::unreadableDefinitions, InstanceOfAssertFactories.list(UnreadableDefinitionsException.UnreadableDefinition.class))
+                .containsExactlyElementsOf(expected.values());
         }
     }
 

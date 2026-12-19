@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -40,6 +41,7 @@ import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
+import org.framefork.schema.dump.UnreadableDefinitionsException;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.internal.LoadEdges;
 import org.framefork.schema.dump.internal.MissingSchemas;
@@ -248,19 +250,26 @@ public final class MySqlLoader
         return result;
     }
 
-    /** @throws SQLException when the user may not read the definition of an object, naming each with the privilege it lacks */
+    /**
+     * @throws UnreadableDefinitionsException when the user may not read the definition of an object, naming each with the privilege it lacks, in the order
+     *     of their descriptions
+     */
     private static void failOnUnreadableDefinitions(List<DatabaseObject> objects) throws SQLException
     {
-        List<String> unreadable = objects.stream().filter(object -> !object.definitionReadable())
-            .map(object -> switch (object) {
-                case View view -> "the view " + view.name() + " (SHOW VIEW)";
-                case Routine routine -> "the " + (routine.type() == Routine.Type.PROCEDURE ? "procedure " : "function ") + routine.name() + " (SHOW_ROUTINE)";
-                default -> "the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name();
-            })
-            .sorted().toList();
+        Map<String, UnreadableDefinitionsException.UnreadableDefinition> unreadable = new TreeMap<>();
+        for (DatabaseObject object : objects) {
+            if (object.definitionReadable()) {
+                continue;
+            }
+            List<String> privileges = object instanceof View ? List.of("SHOW VIEW") : object instanceof Routine ? List.of("SHOW_ROUTINE") : List.of();
+            String kind = object instanceof Routine routine ? (routine.type() == Routine.Type.PROCEDURE ? "procedure" : "function") : object.kind().name().toLowerCase(Locale.ROOT);
+            String description = "the " + kind + " " + object.name() + (privileges.isEmpty() ? "" : " (" + String.join(", ", privileges) + ")");
+            unreadable.put(description, new UnreadableDefinitionsException.UnreadableDefinition(object.name(), object.kind(), privileges));
+        }
         if (!unreadable.isEmpty()) {
-            throw new SQLException("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in"
-                + " parentheses, leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures");
+            throw new UnreadableDefinitionsException("MySQL does not show this user the definitions of " + String.join(", ", unreadable.keySet()) + ". Grant the user"
+                + " the privileges in parentheses, leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions"
+                + " mode signatures", List.copyOf(unreadable.values()));
         }
     }
 

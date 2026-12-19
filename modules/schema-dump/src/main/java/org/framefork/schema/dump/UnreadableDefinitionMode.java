@@ -8,7 +8,7 @@ package org.framefork.schema.dump;
 public enum UnreadableDefinitionMode
 {
 
-    /** The load fails, and names each such object with the privilege it lacks. */
+    /** The load fails with {@link UnreadableDefinitionsException}, which names each such object with the privilege it lacks. */
     FAIL,
 
     /**
