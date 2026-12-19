@@ -27,6 +27,14 @@ ALTER SEQUENCE app.own_seq OWNED BY app.own.id;
 CREATE SEQUENCE app.shared_seq;
 CREATE TABLE app.shared_1 (id int DEFAULT nextval('app.shared_seq'), next int DEFAULT nextval('app.shared_seq') + 1);
 CREATE TABLE app.shared_2 (id int DEFAULT nextval('app.shared_seq'));
+-- A table whose default borrows the sequence of another table's serial column.
+CREATE TABLE app.lender (id serial PRIMARY KEY);
+CREATE TABLE app.borrower (id int DEFAULT nextval('app.lender_id_seq'));
+-- A view whose column default borrows the sequence of a table's serial column.
+CREATE TABLE app.vlender (id serial PRIMARY KEY);
+CREATE TABLE app.vbase (x int);
+CREATE VIEW app.vborrower AS SELECT x FROM app.vbase;
+ALTER VIEW app.vborrower ALTER COLUMN x SET DEFAULT nextval('app.vlender_id_seq');
 -- live not app/tables/Counted.java: Identity
 CREATE SEQUENCE app.counter;
 CREATE TABLE app.counted (id int DEFAULT nextval('app.counter'));

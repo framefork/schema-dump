@@ -85,7 +85,7 @@ final class PostgresDependencyLoader
             SELECT 'pg_proc'::regclass, p.oid, CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, p.pronamespace, p.proname, NULL, p.oid, NULL, NULL
             FROM pg_proc p
             UNION ALL
-            SELECT 'pg_attrdef'::regclass, d.oid, 'TABLE', t.relnamespace, t.relname, NULL, 0::oid, NULL, NULL
+            SELECT 'pg_attrdef'::regclass, d.oid, CASE t.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END, t.relnamespace, t.relname, NULL, 0::oid, NULL, NULL
             FROM pg_attrdef d
             JOIN pg_class t ON t.oid = d.adrelid
             UNION ALL
@@ -303,8 +303,8 @@ final class PostgresDependencyLoader
             case TABLE -> edge.foreignKey() ? Reference.Reason.FOREIGN_KEY
                 : dependent == ObjectKind.SEQUENCE && edge.deptype().equals("a") ? Reference.Reason.OWNED_BY
                 : dependent == ObjectKind.TABLE && edge.betweenRelations() ? Reference.Reason.INHERITANCE
-                : Reference.Reason.VIEW_USAGE;
-            case VIEW, MATERIALIZED_VIEW, SEQUENCE -> edge.foreignKey() ? null : Reference.Reason.VIEW_USAGE;
+                : Reference.Reason.RELATION_USAGE;
+            case VIEW, MATERIALIZED_VIEW, SEQUENCE -> edge.foreignKey() ? null : Reference.Reason.RELATION_USAGE;
             case TYPE, DOMAIN -> Reference.Reason.TYPE_USAGE;
             case FUNCTION, PROCEDURE -> Reference.Reason.ROUTINE_USAGE;
             case FOREIGN_SERVER, FOREIGN_DATA_WRAPPER -> Reference.Reason.SERVER_USAGE;

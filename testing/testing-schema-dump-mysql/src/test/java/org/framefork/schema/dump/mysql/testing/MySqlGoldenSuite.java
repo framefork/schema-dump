@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -29,6 +30,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.framefork.schema.dump.CodeMode;
 import org.framefork.schema.dump.Column;
 import org.framefork.schema.dump.DatabaseObject;
@@ -40,6 +42,7 @@ import org.framefork.schema.dump.GeneratedInvisiblePrimaryKeyMode;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.LoadWarning;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.RenderOptions;
@@ -53,6 +56,7 @@ import org.framefork.schema.dump.SchemaRenderer;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
+import org.framefork.schema.dump.UnreadableDefinitionsException;
 import org.framefork.schema.dump.View;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -799,6 +803,181 @@ abstract class MySqlGoldenSuite
         }
     }
 
+    /**
+     * A listener in the load options gets each warning with its kind, and nothing goes to the logger then; without one, the same messages go to the logger
+     * named after the loader's class, at {@code WARNING}.
+     */
+    @Test
+    void theWarningsGoToTheListenerOfTheLoadOptionsOrToTheLogger() throws Exception
+    {
+        try (Connection connection = restricted()) {
+            List<LoadWarning> received = new ArrayList<>();
+            List<String> logged = new ArrayList<>();
+            loadWarning(logged, () -> SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                .warnings(received::add).build()));
+            assertThat(logged).isEmpty();
+            assertThat(received).extracting(LoadWarning::kind).containsExactlyInAnyOrder(LoadWarning.Kind.MISSING_TRIGGER_PRIVILEGE, LoadWarning.Kind.MISSING_EVENT_PRIVILEGE,
+                LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE, LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+
+            List<LogRecord> records = new ArrayList<>();
+            Handler handler = new Handler()
+            {
+                @Override
+                public void publish(LogRecord record)
+                {
+                    records.add(record);
+                }
+
+                @Override
+                public void flush()
+                {
+                }
+
+                @Override
+                public void close()
+                {
+                }
+            };
+            Logger logger = Logger.getLogger("org.framefork.schema.dump.internal.mysql.MySqlLoader");
+            logger.addHandler(handler);
+            try {
+                SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
+            } finally {
+                logger.removeHandler(handler);
+            }
+            assertThat(records).allSatisfy(record -> {
+                assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+                assertThat(record.getLoggerName()).isEqualTo("org.framefork.schema.dump.internal.mysql.MySqlLoader");
+            });
+            assertThat(records).extracting(LogRecord::getMessage).containsExactlyInAnyOrderElementsOf(received.stream().map(LoadWarning::message).toList());
+        }
+    }
+
+    /**
+     * Without the global {@code SELECT}, the loader warns whenever the model holds the select of a view, also with the dependency mode ignore; without the
+     * select of any view, it does not.
+     */
+    @Test
+    void theGlobalSelectWarningComesWithTheSelectsOfViewsInEveryDependencyMode() throws Exception
+    {
+        for (DependencyLoadMode mode : DependencyLoadMode.values()) {
+            assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("definers").dependencies(mode)))
+                .as(mode.name()).contains(LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+            assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("definers").dependencies(mode).kinds(ObjectKind.TABLE)))
+                .as(mode + " without views").doesNotContain(LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+        }
+        assertThat(warningKinds("root", LoadOptions.builder().schemas("definers").dependencies(DependencyLoadMode.IGNORE))).isEmpty();
+    }
+
+    /**
+     * A user with {@code SELECT} and {@code SHOW VIEW} on the schema alone, directly or from a role, gets a warning when the kinds hold functions or
+     * procedures, as MySQL may hide routines from it; {@code EXECUTE} on the schema or the global {@code SHOW_ROUTINE} needs no warning, and neither does a
+     * load without routines.
+     */
+    @Test
+    void theRoutineWarningComesUnlessAPrivilegeShowsEveryRoutineOfTheSchema() throws Exception
+    {
+        LoadOptions.Builder functions = LoadOptions.builder().schemas("definers").kinds(ObjectKind.FUNCTION);
+        assertThat(warningKinds(RESTRICTED_USER, functions)).containsExactly(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+        assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("definers").kinds(ObjectKind.TABLE, ObjectKind.VIEW)))
+            .doesNotContain(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+        assertThat(warningKinds(RESTRICTED_USER, LoadOptions.builder().schemas("app").kinds(ObjectKind.FUNCTION, ObjectKind.PROCEDURE))).isEmpty();
+        withUser("role_routine_reader", List.of("CREATE ROLE 'view_reader_role'", "GRANT SELECT, SHOW VIEW ON `definers`.* TO 'view_reader_role'",
+            "GRANT 'view_reader_role' TO {user}", "SET DEFAULT ROLE 'view_reader_role' TO {user}"), () -> {
+            assertThat(warningKinds("role_routine_reader", functions)).containsExactly(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+        }, "DROP ROLE 'view_reader_role'");
+        withUser("show_routine_reader", List.of("GRANT SELECT, SHOW VIEW ON `definers`.* TO {user}", "GRANT SHOW_ROUTINE ON *.* TO {user}"), () -> {
+            assertThat(warningKinds("show_routine_reader", functions)).isEmpty();
+        });
+        withUser("execute_reader", List.of("GRANT SELECT, SHOW VIEW, EXECUTE ON `definers`.* TO {user}"), () -> {
+            assertThat(warningKinds("execute_reader", functions)).isEmpty();
+        });
+        withUser("global_select_reader", List.of("GRANT SELECT ON *.* TO {user}"), () -> {
+            assertThat(warningKinds("global_select_reader", functions)).isEmpty();
+        });
+        // MySQL shows the user the schema, through SHOW VIEW, but none of its routines.
+        withUser("revoked_routine_reader", List.of("SET GLOBAL partial_revokes = ON", "GRANT SELECT ON *.* TO {user}", "REVOKE SELECT ON `definers`.* FROM {user}",
+            "GRANT SHOW VIEW ON `definers`.* TO {user}"), () -> {
+            List<LoadWarning> received = new ArrayList<>();
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "revoked_routine_reader",
+                "revoked_routine_reader")) {
+                SchemaModel model = SchemaLoader.load(connection, functions.unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+                assertThat(model.objects(Routine.class)).isEmpty();
+            }
+            assertThat(received).singleElement().satisfies(warning -> {
+                assertThat(warning.kind()).isEqualTo(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE);
+                assertThat(warning.schema()).isEqualTo("definers");
+                assertThat(warning.object()).isNull();
+            });
+        }, "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /** The kinds of the warnings of a load of signatures by the user, whose password is its name, or by root. */
+    private List<LoadWarning.Kind> warningKinds(String user, LoadOptions.Builder options) throws SQLException
+    {
+        List<LoadWarning> received = new ArrayList<>();
+        try (Connection connection = user.equals("root") ? root() : DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/",
+            user, user)) {
+            SchemaLoader.load(connection, options.unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+        }
+        return received.stream().map(LoadWarning::kind).toList();
+    }
+
+    /**
+     * A listener that throws ends the load with its exception, and the loader sets the session variable back as after any failed load, also for an
+     * {@link Error} such as the {@link AssertionError} of a test's listener.
+     */
+    @Test
+    void aListenerThatThrowsEndsTheLoadAndLeavesTheSessionAsItWas() throws Exception
+    {
+        try (Connection connection = restricted()) {
+            assertThat(showGipk(connection)).isEqualTo("1");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                .generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.HIDE).warnings(warning -> {
+                    throw new IllegalStateException("refused: " + warning.kind());
+                }).build()))
+                .isInstanceOf(IllegalStateException.class).hasMessageStartingWith("refused: ");
+            assertThat(showGipk(connection)).isEqualTo("1");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                .generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.HIDE).warnings(warning -> {
+                    throw new AssertionError("failed: " + warning.kind());
+                }).build()))
+                .isInstanceOf(AssertionError.class).hasMessageStartingWith("failed: ");
+            assertThat(showGipk(connection)).isEqualTo("1");
+        }
+    }
+
+    /**
+     * A view whose table was dropped needs a table that does not exist, which MySQL's catalog still lists as the view's table: the loader warns with the
+     * table as the warning's object, also to a user with every privilege, and the model holds the view without the table.
+     */
+    @Test
+    void aViewOfADroppedTableWarnsOfTheMissingDependency() throws Exception
+    {
+        try (Connection root = root(); Statement statement = root.createStatement()) {
+            statement.execute("CREATE DATABASE `dangling`");
+            try {
+                statement.execute("CREATE TABLE `dangling`.`gone` (`id` int NOT NULL PRIMARY KEY)");
+                statement.execute("CREATE VIEW `dangling`.`orphan` AS SELECT `id` FROM `dangling`.`gone`");
+                statement.execute("DROP TABLE `dangling`.`gone`");
+                List<LoadWarning> received = new ArrayList<>();
+                SchemaModel model = SchemaLoader.load(root, LoadOptions.builder().schemas("dangling").warnings(received::add).build());
+                assertThat(model.objects(View.class)).extracting(view -> view.name().name()).containsExactly("orphan");
+                assertThat(model.objects(Table.class)).isEmpty();
+                assertThat(received).singleElement().satisfies(warning -> {
+                    assertThat(warning.kind()).isEqualTo(LoadWarning.Kind.HIDDEN_DEPENDENCY);
+                    assertThat(warning.schema()).isEqualTo("dangling");
+                    assertThat(warning.objectKind()).isEqualTo(ObjectKind.TABLE);
+                    assertThat(warning.object()).isNotNull().satisfies(object -> assertThat(object.is("dangling", "gone")).isTrue());
+                    assertThat(warning.message()).isEqualTo("The table dangling.gone, which a loaded object needs, does not exist or MySQL does not show it to this user, so"
+                        + " the model leaves it out");
+                });
+            } finally {
+                statement.execute("DROP DATABASE `dangling`");
+            }
+        }
+    }
+
     /** A user whose {@code TRIGGER} privilege is on the table alone sees the triggers, and the warning says how many MySQL showed it. */
     @Test
     void aTableGrantOfTheTriggerPrivilegeWarnsWithTheTriggersItShows() throws Exception
@@ -851,6 +1030,37 @@ abstract class MySqlGoldenSuite
                 assertThat(load.triggerWarnings()).singleElement().asString().contains("MySQL showed this user 0 triggers in the whole schema");
             });
         }, "SET GLOBAL partial_revokes = OFF");
+    }
+
+    /**
+     * A partial revoke of the global {@code SELECT} on one schema hides from the user the tables of that schema that a view of another schema reads, so the
+     * loader warns as without the global {@code SELECT}; without the revoke, the model holds the table and the loader does not warn.
+     */
+    @Test
+    void aPartialRevokeOfTheGlobalSelectWarnsOfTheTablesThatViewsRead() throws Exception
+    {
+        withUser("revoked_selector", List.of("SET GLOBAL partial_revokes = ON", "GRANT SELECT, SHOW VIEW ON *.* TO {user}", "REVOKE SELECT, SHOW VIEW ON `app`.* FROM {user}"), () -> {
+            List<LoadWarning> received = new ArrayList<>();
+            SchemaModel model;
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "revoked_selector", "revoked_selector")) {
+                model = SchemaLoader.load(connection, LoadOptions.builder().schemas("extras").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+            }
+            assertThat(model.objects(Table.class)).noneMatch(table -> table.name().is("app", "order_items"));
+            assertThat(received).filteredOn(warning -> warning.kind() == LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE).singleElement().satisfies(warning -> {
+                assertThat(warning.schema()).isNull();
+                assertThat(warning.object()).isNull();
+                assertThat(warning.message()).startsWith("SHOW GRANTS lists the global SELECT privilege for this user, but also a partial revoke of it on some schemas");
+            });
+        }, "SET GLOBAL partial_revokes = OFF");
+        withUser("global_selector", List.of("GRANT SELECT, SHOW VIEW ON *.* TO {user}"), () -> {
+            List<LoadWarning> received = new ArrayList<>();
+            SchemaModel model;
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "global_selector", "global_selector")) {
+                model = SchemaLoader.load(connection, LoadOptions.builder().schemas("extras").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).warnings(received::add).build());
+            }
+            assertThat(model.objects(Table.class)).anyMatch(table -> table.name().is("app", "order_items"));
+            assertThat(received).extracting(LoadWarning::kind).doesNotContain(LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+        });
     }
 
     /**
@@ -1107,17 +1317,24 @@ abstract class MySqlGoldenSuite
     void aUserWhoMayNotSeeDefinitionsCannotLoadThemByDefault() throws Exception
     {
         try (Connection connection = restricted()) {
-            // What the user may not read, as a load of signatures shows it.
-            List<String> unreadable = SchemaLoader.load(connection, schemas("app").build()).objects().stream().filter(object -> !object.definitionReadable())
-                .map(object -> object instanceof View ? "the view " + object.name() + " (SHOW VIEW)"
-                    : "the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name() + " (SHOW_ROUTINE)")
-                .sorted().toList();
+            // What the user may not read, as a load of signatures shows it, in the order of the message.
+            Map<String, UnreadableDefinitionsException.UnreadableDefinition> expected = new TreeMap<>();
+            for (DatabaseObject object : SchemaLoader.load(connection, schemas("app").build()).objects()) {
+                if (!object.definitionReadable()) {
+                    String privilege = object instanceof View ? "SHOW VIEW" : "SHOW_ROUTINE";
+                    expected.put("the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name() + " (" + privilege + ")",
+                        new UnreadableDefinitionsException.UnreadableDefinition(object.name(), object.kind(), List.of(privilege)));
+                }
+            }
 
-            assertThat(unreadable).contains("the procedure app.close_orders (SHOW_ROUTINE)", "the view app.order_totals (SHOW VIEW)", "the function app.recalculate (SHOW_ROUTINE)");
+            assertThat(expected.keySet()).contains("the procedure app.close_orders (SHOW_ROUTINE)", "the view app.order_totals (SHOW VIEW)", "the function app.recalculate (SHOW_ROUTINE)");
             assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app").build()))
                 .isInstanceOf(SQLException.class)
-                .hasMessage("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in parentheses, leave"
-                    + " the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures");
+                .hasMessage("MySQL does not show this user the definitions of " + String.join(", ", expected.keySet()) + ". Grant the user the privileges in parentheses,"
+                    + " leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures")
+                .asInstanceOf(InstanceOfAssertFactories.throwable(UnreadableDefinitionsException.class))
+                .extracting(UnreadableDefinitionsException::unreadableDefinitions, InstanceOfAssertFactories.list(UnreadableDefinitionsException.UnreadableDefinition.class))
+                .containsExactlyElementsOf(expected.values());
         }
     }
 
@@ -1285,6 +1502,45 @@ abstract class MySqlGoldenSuite
                 assertThat(showGipk(connection)).as(mode + " after a failed load").isEqualTo("1");
             }
         }
+    }
+
+    /**
+     * A schema that the options name and that does not exist fails the load, which names every such schema; a schema that exists without objects loads
+     * empty.
+     */
+    @Test
+    void aMissingSchemaFailsTheLoadAndAnEmptyOneLoads() throws Exception
+    {
+        try (Connection connection = root(); Statement statement = connection.createStatement()) {
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("aap").build()))
+                .isInstanceOf(SQLException.class).hasMessage("Cannot load the schema 'aap': it does not exist, or this user cannot see it");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("missing_one", "app", "missing_two").build()))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("Cannot load the schemas 'missing_one', 'missing_two': each does not exist, or this user cannot see it");
+
+            statement.execute("CREATE DATABASE `empty_schema`");
+            try {
+                assertThat(SchemaLoader.load(connection, LoadOptions.builder().schemas("empty_schema").build()).objects()).singleElement().isInstanceOf(Schema.class);
+            } finally {
+                statement.execute("DROP DATABASE `empty_schema`");
+            }
+        }
+    }
+
+    /** MySQL does not show a user a schema in which it has no privilege, so a load of that schema fails as a load of one that does not exist. */
+    @Test
+    void aSchemaInWhichTheUserHasNoPrivilegeFailsTheLoad() throws Exception
+    {
+        withUser("schemaless_reader", List.of("GRANT SELECT, SHOW VIEW ON `app`.* TO {user}"), () -> {
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "schemaless_reader",
+                "schemaless_reader")) {
+                assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app", "definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                    .build()))
+                    .isInstanceOf(SQLException.class).hasMessage("Cannot load the schema 'definers': it does not exist, or this user cannot see it");
+                assertThat(SchemaLoader.load(connection, LoadOptions.builder().schemas("app").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build())
+                    .objects(Table.class)).isNotEmpty();
+            }
+        });
     }
 
     /** Runs a fixture file one statement at a time, without its comment lines. */

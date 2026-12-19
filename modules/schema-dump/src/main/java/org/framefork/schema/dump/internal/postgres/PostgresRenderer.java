@@ -84,7 +84,7 @@ import org.jspecify.annotations.Nullable;
  * These are the objects that the model marks as dependencies, and the selected views that a rendered function needs when the view mode is
  * {@link CodeMode#NONE}. A range type that only its multirange type needs gets the annotation too. {@link RenderOptions#dependencies()} decides whether the
  * file holds them. Of the sequences, the file leaves out one that a serial column of a table or view names, when the file does not hold that table or view
- * as a selected one.
+ * as a selected one and no other object of the file needs the sequence, other than as its owner.
  *
  * <p>Without {@link RenderOptions#annotations()}, the file holds no annotation lines but the column annotations.
  *
@@ -140,6 +140,14 @@ public final class PostgresRenderer
         Set<ObjectName> relations = model.objects().stream().filter(object -> object instanceof Table || object instanceof View).map(DatabaseObject::name)
             .collect(Collectors.toSet());
         Predicate<ObjectName> withItsTriggers = table -> selectedRelations.contains(table) || !relations.contains(table);
+        // A serial sequence goes with its tables, unless another object of the file takes values from it, such as a table whose default borrows it.
+        Set<ObjectName> usedSequences = selected.stream()
+            .filter(object -> !(object instanceof Trigger trigger) || withItsTriggers.test(trigger.table()))
+            .filter(object -> !(object instanceof Rule rule) || withItsTriggers.test(rule.table()))
+            .flatMap(object -> object.dependsOn().stream())
+            .filter(reference -> reference.kind() == ObjectKind.SEQUENCE && reference.reason() != Reference.Reason.OWNED_BY)
+            .map(Reference::name)
+            .collect(Collectors.toSet());
         Set<Routine> tableRoutines = tableRoutines(selected.stream().filter(Routine.class::isInstance).map(Routine.class::cast).toList());
         List<ObjectStatement> objects = new ArrayList<>();
         List<Later> later = new ArrayList<>();
@@ -152,7 +160,7 @@ public final class PostgresRenderer
                 case CompositeType type -> objects.add(new ObjectStatement(type, compositeType(type, false)));
                 case Domain domain -> objects.add(new ObjectStatement(domain, domain(domain, false, options, later)));
                 case Sequence sequence -> {
-                    if (selectedRelations.containsAll(sequence.serialColumnTables())) {
+                    if (selectedRelations.containsAll(sequence.serialColumnTables()) || usedSequences.contains(sequence.name())) {
                         RenderedObject statement = sequence(sequence, options);
                         objects.add(new ObjectStatement(sequence, statement));
                         Sequence.OwnedBy owner = sequence.ownedBy();
@@ -242,7 +250,7 @@ public final class PostgresRenderer
             }
             String grants = grants(target, access, object instanceof Schema ? null : schemaAccess.get(object.name().schema()), object.name().quotedSchema());
             if (options.grants() && !grants.isEmpty()) {
-                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, target, grants, Reference.Reason.VIEW_USAGE, schemaGrant(object, statement))));
+                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, target, grants, Reference.Reason.RELATION_USAGE, schemaGrant(object, statement))));
             }
         }
         if (object instanceof Table table) {
@@ -254,7 +262,7 @@ public final class PostgresRenderer
                     text.append(";\nALTER TABLE ").append(table.name().sql()).append(" FORCE ROW LEVEL SECURITY");
                 }
                 for (Table.Policy policy : table.policies()) {
-                    later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.POLICY, policy.name().name(), policy(table, policy), Reference.Reason.VIEW_USAGE,
+                    later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.POLICY, policy.name().name(), policy(table, policy), Reference.Reason.RELATION_USAGE,
                         List.of()), policy.dependsOn()));
                 }
             }
@@ -267,7 +275,7 @@ public final class PostgresRenderer
                         String sequenceTarget = "SEQUENCE " + identity.name().sql();
                         String grants = grants(sequenceTarget, sequenceAccess, schemaAccess.get(table.name().schema()), table.name().quotedSchema());
                         if (!grants.isEmpty()) {
-                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, sequenceTarget, grants, Reference.Reason.VIEW_USAGE,
+                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, sequenceTarget, grants, Reference.Reason.RELATION_USAGE,
                                 schemaGrant(object, statement))));
                         }
                     }
@@ -279,7 +287,7 @@ public final class PostgresRenderer
                     if (identity != null && column.identity() != Column.Identity.NONE && column.local()) {
                         String value = setval(identity.name(), identity.lastValue(), identity.called(), identity.start());
                         if (value != null) {
-                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, column.name().name(), value, Reference.Reason.VIEW_USAGE,
+                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, column.name().name(), value, Reference.Reason.RELATION_USAGE,
                                 List.of())));
                         }
                     }
@@ -289,7 +297,7 @@ public final class PostgresRenderer
         if (object instanceof Sequence sequence && options.sequenceValues()) {
             String value = setval(sequence.name(), sequence.lastValue(), sequence.called(), sequence.start());
             if (value != null) {
-                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, "VALUE", value, Reference.Reason.VIEW_USAGE, List.of())));
+                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, "VALUE", value, Reference.Reason.RELATION_USAGE, List.of())));
             }
         }
         return text.length() == statement.statement().length() ? each : new ObjectStatement(object, statement.withStatement(text.toString()));
@@ -436,9 +444,26 @@ public final class PostgresRenderer
         List<String> result = new ArrayList<>(List.of("SET check_function_bodies = off", "SET client_min_messages = warning"));
         String searchPath = model.searchPath();
         if (searchPath != null) {
-            result.add("SET search_path = " + (searchPath.isBlank() ? "''" : searchPath));
+            result.add("SET search_path = " + searchPath(searchPath));
         }
         return result;
+    }
+
+    /**
+     * The {@code search_path} as {@code SET} takes it: each name as {@code quote_ident} writes it, and an empty one, which PostgreSQL prints as {@code ""}
+     * after {@code SET search_path = ''}, as the empty string {@code ''}, which psql takes. A value that a session got other than through {@code SET}, such as
+     * through {@code set_config} or a connection parameter, may hold a name that the file could not state bare, such as {@code my-app} or one with a
+     * {@code ;}; it is quoted too. A value that {@code SET} wrote, such as {@code "$user", public}, stays as it is.
+     *
+     * @throws SchemaRenderException when the value is not a list of names, which PostgreSQL would not have taken
+     */
+    static String searchPath(String searchPath)
+    {
+        List<String> names = PostgresIdentifiers.split(searchPath);
+        if (names == null) {
+            throw new SchemaRenderException("The search_path of the model is not a list of names: " + searchPath);
+        }
+        return names.isEmpty() ? "''" : names.stream().map(name -> name.isEmpty() ? "''" : PostgresIdentifiers.quote(name)).collect(Collectors.joining(", "));
     }
 
     /** The object without the annotation lines above it, but for the column annotations. */
@@ -797,7 +822,7 @@ public final class PostgresRenderer
             Column.NotNullConstraint notNull = column.notNullConstraint();
             if (style.separateInvalid() && notNull != null && !notNull.validated()) {
                 later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, notNull.name().name(), "ALTER TABLE " + quoted + " ADD CONSTRAINT "
-                    + notNull.name().sql() + " NOT NULL " + column.name().sql() + (notNull.noInherit() ? " NO INHERIT" : "") + " NOT VALID", Reference.Reason.VIEW_USAGE,
+                    + notNull.name().sql() + " NOT NULL " + column.name().sql() + (notNull.noInherit() ? " NO INHERIT" : "") + " NOT VALID", Reference.Reason.RELATION_USAGE,
                     List.of())));
             }
         }
@@ -834,7 +859,7 @@ public final class PostgresRenderer
                 }
             } else if (separate && (!constraint.validated() || duplicate || !cycles.back(constraint.dependsOn(), table).isEmpty())) {
                 removed.addAll(cycles.back(constraint.dependsOn(), table));
-                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, constraint.name().name(), alter, Reference.Reason.VIEW_USAGE, List.of()),
+                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, constraint.name().name(), alter, Reference.Reason.RELATION_USAGE, List.of()),
                     constraint.dependsOn()));
             } else {
                 items.add("CONSTRAINT " + constraint.name().sql() + " " + definition);
@@ -869,7 +894,7 @@ public final class PostgresRenderer
                 removed.addAll(back);
                 // After the partitions are attached, an index of a partitioned table has to create and attach theirs, which ON ONLY leaves out.
                 String definition = table.type() == Table.Type.PARTITIONED ? index.definition().replaceFirst(" ON ONLY ", " ON ") : index.definition();
-                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.INDEX, index.name().name(), definition, Reference.Reason.VIEW_USAGE, List.of()),
+                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.INDEX, index.name().name(), definition, Reference.Reason.RELATION_USAGE, List.of()),
                     index.dependsOn()));
             } else {
                 statement.append(";\n").append(index.definition());
@@ -1036,7 +1061,7 @@ public final class PostgresRenderer
         RenderedObject result = new RenderedObject(view.name().schema(), view.name().name(), view.materialized() ? ObjectKind.MATERIALIZED_VIEW : ObjectKind.VIEW, headers,
             statement.toString());
         for (Index index : separated) {
-            later.add(new Later(RenderedObject.ownedBy(result, StatementKind.INDEX, index.name().name(), index.definition(), Reference.Reason.VIEW_USAGE, List.of()),
+            later.add(new Later(RenderedObject.ownedBy(result, StatementKind.INDEX, index.name().name(), index.definition(), Reference.Reason.RELATION_USAGE, List.of()),
                 index.dependsOn()));
         }
         return new RelationStatement(result, removed);
@@ -1283,8 +1308,8 @@ public final class PostgresRenderer
         };
         return new RenderedObject(StatementKind.TRIGGER, trigger.table().schema(), trigger.table().name(), trigger.name().name(), List.of(),
             "ALTER TABLE ONLY " + trigger.table().sql() + " " + change + " TRIGGER " + trigger.name().quotedName(),
-            List.of(new RenderedObject.Edge(new RenderedObject.Id(StatementKind.TRIGGER, root.schema(), root.name(), trigger.name().name()), Reference.Reason.VIEW_USAGE),
-                new RenderedObject.Edge(new RenderedObject.Id(ObjectKind.TABLE, trigger.table().schema(), trigger.table().name()), Reference.Reason.VIEW_USAGE)));
+            List.of(new RenderedObject.Edge(new RenderedObject.Id(StatementKind.TRIGGER, root.schema(), root.name(), trigger.name().name()), Reference.Reason.RELATION_USAGE),
+                new RenderedObject.Edge(new RenderedObject.Id(ObjectKind.TABLE, trigger.table().schema(), trigger.table().name()), Reference.Reason.RELATION_USAGE)));
     }
 
     /** The statement that sets when a trigger or rule fires, after another one, or the empty string for the default. */

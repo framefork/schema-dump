@@ -288,7 +288,7 @@ class RenderedFileTest
 
     private static RenderedObject needing(RenderedObject object, RenderedObject.Id... needs)
     {
-        return object.withDependsOn(Arrays.stream(needs).map(id -> new RenderedObject.Edge(id, Reference.Reason.VIEW_USAGE)).toList());
+        return object.withDependsOn(Arrays.stream(needs).map(id -> new RenderedObject.Edge(id, Reference.Reason.RELATION_USAGE)).toList());
     }
 
 }

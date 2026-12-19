@@ -44,7 +44,7 @@ public record Reference(ObjectKind kind, ObjectName name, List<DataType> argumen
          * The object reads the table, view, materialized view or sequence, such as a view in its select, a column default that takes the next value of a
          * sequence, or a function written in SQL in its body.
          */
-        VIEW_USAGE,
+        RELATION_USAGE,
         /** The object calls the function or procedure, such as in a view's select, a column default, a check, an index or a routine's body. */
         ROUTINE_USAGE,
         /** The object uses the type, other than a column or an attribute of a domain, such as a column of an enum, a parameter or a range's subtype. */

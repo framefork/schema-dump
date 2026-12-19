@@ -47,7 +47,7 @@ public sealed interface DatabaseObject permits Schema, EnumType, CompositeType, 
      *
      * <p>{@link RenderOrder#LOAD} puts an object after the ones it needs. The dependency objects of {@link DependencyRenderMode} are the ones that the
      * reasons {@link Reference.Reason#ROW_TYPE}, {@link Reference.Reason#COLUMN_TYPE} and {@link Reference.Reason#BASE_TYPE} point to on PostgreSQL, and
-     * {@link Reference.Reason#VIEW_USAGE} and {@link Reference.Reason#ROUTINE_USAGE} on MySQL, from the views of a file with the view mode
+     * {@link Reference.Reason#RELATION_USAGE} and {@link Reference.Reason#ROUTINE_USAGE} on MySQL, from the views of a file with the view mode
      * {@link CodeMode#FULL}.
      */
     default List<Reference> dependsOn()

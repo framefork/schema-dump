@@ -21,6 +21,8 @@ public final class SchemaLoader
      * The objects that the options select, and the ones those need, marked as {@link DatabaseObject#dependency()}.
      *
      * @throws SQLFeatureNotSupportedException for a database other than MySQL and PostgreSQL
+     * @throws UnreadableDefinitionsException when the user may not read a definition that the options select, and {@link LoadOptions#unreadableDefinitions()}
+     *     is {@link UnreadableDefinitionMode#FAIL}
      */
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
     {

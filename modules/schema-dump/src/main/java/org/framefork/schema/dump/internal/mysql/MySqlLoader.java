@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -30,6 +31,7 @@ import org.framefork.schema.dump.Event;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.LoadWarning;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.Reference;
@@ -39,8 +41,10 @@ import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
+import org.framefork.schema.dump.UnreadableDefinitionsException;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.internal.LoadEdges;
+import org.framefork.schema.dump.internal.MissingSchemas;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -55,7 +59,7 @@ import org.jspecify.annotations.Nullable;
  * the model has none, and the load does not fail, when the connection sees none. Without {@code SHOW VIEW}, the model holds a view without its
  * definition; without the global privilege {@code SHOW_ROUTINE}, it holds a routine without its definition, or fails as
  * {@link LoadOptions#unreadableDefinitions()} says. Without the {@code TRIGGER} privilege on a table, MySQL shows none of
- * its triggers, and without the {@code EVENT} privilege on a schema, none of its events: the loader logs a warning through {@link System.Logger} when it
+ * its triggers, and without the {@code EVENT} privilege on a schema, none of its events: the loader sends a warning to {@link LoadOptions#warnings()} when it
  * cannot confirm them on the schema, and leaves out what MySQL does not show.
  *
  * <p>A view points to the tables and views its select reads and to the functions of its own schema it calls, a table to the tables its foreign keys
@@ -83,10 +87,8 @@ public final class MySqlLoader
     /** MySQL's error of a system variable that the server does not have. */
     private static final int UNKNOWN_SYSTEM_VARIABLE = 1193;
 
-    private static final System.Logger LOGGER = System.getLogger(MySqlLoader.class.getName());
-
     /** The edges that a file follows to the objects it needs: a view's to what its select reads and calls. A foreign key loads without its table. */
-    static final Set<Reference.Reason> DEPENDENCY_REASONS = EnumSet.of(Reference.Reason.VIEW_USAGE, Reference.Reason.ROUTINE_USAGE);
+    static final Set<Reference.Reason> DEPENDENCY_REASONS = EnumSet.of(Reference.Reason.RELATION_USAGE, Reference.Reason.ROUTINE_USAGE);
 
     private MySqlLoader()
     {
@@ -98,6 +100,9 @@ public final class MySqlLoader
      */
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
     {
+        if (!options.schemas().isEmpty()) {
+            MissingSchemas.failOnMissing(options.schemas(), visibleSchemas(connection, options.schemas()));
+        }
         String wanted = switch (options.generatedInvisiblePrimaryKeys()) {
             case SERVER -> null;
             case SHOW -> "1";
@@ -114,7 +119,8 @@ public final class MySqlLoader
         SchemaModel model;
         try {
             model = loadInSession(connection, options);
-        } catch (SQLException | RuntimeException e) {
+        } catch (Throwable e) {
+            // Also for an Error, such as an AssertionError of a listener in a test.
             try {
                 setShowGipk(connection, previous);
             } catch (SQLException restoreFailure) {
@@ -167,6 +173,7 @@ public final class MySqlLoader
             }
             if (withRoutines) {
                 objects.addAll(routines(connection, schema, selects, false));
+                warnUnlessRoutinesShown(options, grants, schema);
             }
             if (kinds.contains(ObjectKind.TRIGGER)) {
                 objects.addAll(triggers(connection, grants, schema, options));
@@ -175,12 +182,13 @@ public final class MySqlLoader
                 objects.addAll(events(connection, grants, schema, options));
             }
         }
+        // Without the global SELECT, a view's edges to other schemas are missing in every dependency mode, and the load order follows them.
+        if (objects.stream().anyMatch(object -> object instanceof View view && view.definition() != null)) {
+            warnUnlessPrivileged(options, grants, LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE, null, "SELECT", "MySQL does not show a user without it the tables"
+                + " and views of other schemas that a view's select reads, so the model may lack the objects that the views need from them");
+        }
         if (options.dependencies() == DependencyLoadMode.LOAD) {
-            if (objects.stream().anyMatch(object -> object instanceof View view && view.definition() != null)) {
-                warnUnlessPrivileged(grants, null, "SELECT", "MySQL does not show a user without it the tables and views of other schemas that a view's select"
-                    + " reads, so the model may lack the objects that the views need from them");
-            }
-            objects.addAll(dependencies(connection, objects));
+            objects.addAll(dependencies(connection, objects, options));
         }
         if (options.unreadableDefinitions() == UnreadableDefinitionMode.FAIL) {
             failOnUnreadableDefinitions(objects.stream().filter(object -> !object.dependency()).toList());
@@ -200,7 +208,7 @@ public final class MySqlLoader
      * as a dependency, with the schemas they are in; then the ones those need, and so on. An object that the user may not see is left out, with a warning,
      * and the reference to it stays.
      */
-    private static List<DatabaseObject> dependencies(Connection connection, List<DatabaseObject> loaded) throws SQLException
+    private static List<DatabaseObject> dependencies(Connection connection, List<DatabaseObject> loaded, LoadOptions options) throws SQLException
     {
         Set<LoadEdges.Key> known = new HashSet<>();
         Set<String> schemas = new HashSet<>();
@@ -224,8 +232,9 @@ public final class MySqlLoader
                 List<DatabaseObject> objects = new ArrayList<>(reference.kind() == ObjectKind.FUNCTION || reference.kind() == ObjectKind.PROCEDURE
                     ? routines(connection, schema, only, true) : relations(connection, schema, only, true));
                 if (objects.isEmpty()) {
-                    LOGGER.log(System.Logger.Level.WARNING, "MySQL does not show this user the " + reference.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ') + " "
-                        + reference.name() + ", which a loaded object needs, so the model leaves it out");
+                    options.warnings().accept(new LoadWarning(LoadWarning.Kind.HIDDEN_DEPENDENCY, schema, reference.kind(), reference.name(), "The "
+                        + reference.kind().name().toLowerCase(Locale.ROOT).replace('_', ' ') + " " + reference.name() + ", which a loaded object needs, does not exist or MySQL"
+                        + " does not show it to this user, so the model leaves it out"));
                     continue;
                 }
                 if (schemas.add(schema)) {
@@ -241,19 +250,26 @@ public final class MySqlLoader
         return result;
     }
 
-    /** @throws SQLException when the user may not read the definition of an object, naming each with the privilege it lacks */
+    /**
+     * @throws UnreadableDefinitionsException when the user may not read the definition of an object, naming each with the privilege it lacks, in the order
+     *     of their descriptions
+     */
     private static void failOnUnreadableDefinitions(List<DatabaseObject> objects) throws SQLException
     {
-        List<String> unreadable = objects.stream().filter(object -> !object.definitionReadable())
-            .map(object -> switch (object) {
-                case View view -> "the view " + view.name() + " (SHOW VIEW)";
-                case Routine routine -> "the " + (routine.type() == Routine.Type.PROCEDURE ? "procedure " : "function ") + routine.name() + " (SHOW_ROUTINE)";
-                default -> "the " + object.kind().name().toLowerCase(Locale.ROOT) + " " + object.name();
-            })
-            .sorted().toList();
+        Map<String, UnreadableDefinitionsException.UnreadableDefinition> unreadable = new TreeMap<>();
+        for (DatabaseObject object : objects) {
+            if (object.definitionReadable()) {
+                continue;
+            }
+            List<String> privileges = object instanceof View ? List.of("SHOW VIEW") : object instanceof Routine ? List.of("SHOW_ROUTINE") : List.of();
+            String kind = object instanceof Routine routine ? (routine.type() == Routine.Type.PROCEDURE ? "procedure" : "function") : object.kind().name().toLowerCase(Locale.ROOT);
+            String description = "the " + kind + " " + object.name() + (privileges.isEmpty() ? "" : " (" + String.join(", ", privileges) + ")");
+            unreadable.put(description, new UnreadableDefinitionsException.UnreadableDefinition(object.name(), object.kind(), privileges));
+        }
         if (!unreadable.isEmpty()) {
-            throw new SQLException("MySQL does not show this user the definitions of " + String.join(", ", unreadable) + ". Grant the user the privileges in"
-                + " parentheses, leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions mode signatures");
+            throw new UnreadableDefinitionsException("MySQL does not show this user the definitions of " + String.join(", ", unreadable.keySet()) + ". Grant the user"
+                + " the privileges in parentheses, leave the objects out with the excludes or the kinds, or load them as signatures with the unreadable definitions"
+                + " mode signatures", List.copyOf(unreadable.values()));
         }
     }
 
@@ -265,6 +281,23 @@ public final class MySqlLoader
             throw new SQLException("The connection has no current database to load; name the schemas in the load options");
         }
         return List.of(catalog);
+    }
+
+    /** The schemas of the list that {@code information_schema.SCHEMATA} shows the user, which leaves out the ones the user has no privilege in. */
+    private static Set<String> visibleSchemas(Connection connection, List<String> schemas) throws SQLException
+    {
+        Set<String> result = new HashSet<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?")) {
+            for (String schema : schemas) {
+                statement.setString(1, schema);
+                try (ResultSet rs = statement.executeQuery()) {
+                    if (rs.next()) {
+                        result.add(schema);
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     private static @Nullable Schema schema(Connection connection, String schema, boolean dependency) throws SQLException
@@ -586,7 +619,7 @@ public final class MySqlLoader
                 while (rs.next()) {
                     ObjectKind kind = "VIEW".equals(rs.getString(4)) ? ObjectKind.VIEW : ObjectKind.TABLE;
                     result.computeIfAbsent(requireValue(rs.getString(1), "VIEW_NAME"), ignored -> new ArrayList<>()).add(new Reference(kind,
-                        name(requireValue(rs.getString(2), "TABLE_SCHEMA"), requireValue(rs.getString(3), "TABLE_NAME")), List.of(), Reference.Reason.VIEW_USAGE));
+                        name(requireValue(rs.getString(2), "TABLE_SCHEMA"), requireValue(rs.getString(3), "TABLE_NAME")), List.of(), Reference.Reason.RELATION_USAGE));
                 }
             }
         }
@@ -808,8 +841,8 @@ public final class MySqlLoader
             }
         }
         // The count is of the whole schema, before the includes and excludes, as it tells which of the schema's tables the user has the privilege on.
-        warnUnlessPrivileged(grants, schema, "TRIGGER", "MySQL shows a user only the triggers of the tables on which it has the privilege, and says nothing of the"
-            + " others. MySQL showed this user " + visible + (visible == 1 ? " trigger" : " triggers") + " in the whole schema, so the model may lack some");
+        warnUnlessPrivileged(options, grants, LoadWarning.Kind.MISSING_TRIGGER_PRIVILEGE, schema, "TRIGGER", "MySQL shows a user only the triggers of the tables on"
+            + " which it has the privilege, and says nothing of the others. MySQL showed this user " + visible + (visible == 1 ? " trigger" : " triggers") + " in the whole schema, so the model may lack some");
         List<Trigger> result = new ArrayList<>();
         for (TriggerRow row : rows) {
             Definition definition;
@@ -819,8 +852,8 @@ public final class MySqlLoader
                 if (e.getErrorCode() != TABLE_ACCESS_DENIED) {
                     throw e;
                 }
-                LOGGER.log(System.Logger.Level.WARNING, "MySQL does not show this user the trigger " + row.name() + ", so the model leaves it out. Grant the user the"
-                    + " TRIGGER privilege on its table " + row.table());
+                options.warnings().accept(new LoadWarning(LoadWarning.Kind.HIDDEN_TRIGGER, schema, ObjectKind.TRIGGER, row.name(), "MySQL does not show this user the trigger " + row.name()
+                    + ", so the model leaves it out. Grant the user the TRIGGER privilege on its table " + row.table()));
                 continue;
             }
             result.add(new Trigger(row.name(), row.table(), Objects.requireNonNull(definition.statement(), "a trigger's statement"), Trigger.FiringState.ENABLED, false, null,
@@ -853,7 +886,7 @@ public final class MySqlLoader
                 }
             }
         }
-        warnUnlessPrivileged(grants, schema, "EVENT", "MySQL does not show a user without it the schema's events, so the model may lack some of them");
+        warnUnlessPrivileged(options, grants, LoadWarning.Kind.MISSING_EVENT_PRIVILEGE, schema, "EVENT", "MySQL does not show a user without it the schema's events, so the model may lack some of them");
         List<Event> result = new ArrayList<>();
         for (EventRow row : rows) {
             ObjectName name = row.name();
@@ -868,8 +901,8 @@ public final class MySqlLoader
                 if (e.getErrorCode() != DATABASE_ACCESS_DENIED) {
                     throw e;
                 }
-                LOGGER.log(System.Logger.Level.WARNING, "MySQL does not show this user the event " + name + ", so the model leaves it out. Grant the user the EVENT"
-                    + " privilege on the schema " + schema);
+                options.warnings().accept(new LoadWarning(LoadWarning.Kind.HIDDEN_EVENT, schema, ObjectKind.EVENT, name, "MySQL does not show this user the event " + name
+                    + ", so the model leaves it out. Grant the user the EVENT privilege on the schema " + schema));
             }
         }
         return result;
@@ -881,26 +914,51 @@ public final class MySqlLoader
     }
 
     /**
-     * Logs a warning when {@code SHOW GRANTS} lists no grant of the privilege to the user on the whole schema, at the global or the schema level, by a schema
+     * Warns when {@code SHOW GRANTS} lists no grant of the privilege to the user on the whole schema, at the global or the schema level, by a schema
      * pattern or from a role that is active in the session, without which MySQL silently shows the user fewer of the schema's objects. A grant on single
      * tables does not count.
      *
-     * @param schema the schema, or null for the global privilege alone
+     * @param kind the kind of the warning
+     * @param schema the schema, or null for the global privilege alone, which a partial revoke on any schema takes away
      * @param consequence what MySQL does without the privilege, and what the model may lack, as a sentence without its full stop
      */
-    private static void warnUnlessPrivileged(SessionGrants grants, @Nullable String schema, String privilege, String consequence) throws SQLException
+    private static void warnUnlessPrivileged(LoadOptions options, SessionGrants grants, LoadWarning.Kind kind, @Nullable String schema, String privilege, String consequence)
+        throws SQLException
     {
         MySqlGrants granted = grants.get();
-        if (schema == null ? granted.hasGlobal(privilege) : granted.hasOn(privilege, schema)) {
+        if (schema == null ? granted.hasGlobalEverywhere(privilege) : granted.hasOn(privilege, schema)) {
             return;
         }
         if (schema == null) {
-            LOGGER.log(System.Logger.Level.WARNING, "SHOW GRANTS lists no global " + privilege + " privilege for this user, neither directly nor from an active role. "
-                + consequence + ". Grant the user the privilege on every schema");
+            String listed = granted.hasGlobal(privilege) ? "SHOW GRANTS lists the global " + privilege + " privilege for this user, but also a partial revoke of it on"
+                + " some schemas or a REVOKE line that the loader cannot read" : "SHOW GRANTS lists no global " + privilege + " privilege for this user, neither directly nor from"
+                + " an active role";
+            options.warnings().accept(new LoadWarning(kind, null, null, null, listed + ". " + consequence + ". Grant the user the privilege on every schema"));
             return;
         }
-        LOGGER.log(System.Logger.Level.WARNING, "SHOW GRANTS lists no " + privilege + " privilege on the schema " + schema + " for this user, globally, on a matching"
-            + " schema pattern or from an active role. " + consequence + ". Grant the user the privilege on the schema");
+        options.warnings().accept(new LoadWarning(kind, schema, null, null, "SHOW GRANTS lists no " + privilege + " privilege on the schema " + schema + " for this user, globally, on a"
+            + " matching schema pattern or from an active role. " + consequence + ". Grant the user the privilege on the schema"));
+    }
+
+    /**
+     * Warns when {@code SHOW GRANTS} lists none of the privileges that show the user every routine of the schema: {@code EXECUTE}, {@code CREATE ROUTINE}
+     * or {@code ALTER ROUTINE} on the schema or globally, or the global {@code SHOW_ROUTINE} or {@code SELECT}. MySQL shows a user without them only the
+     * routines it defined or holds a grant on, and says nothing of the others. A grant on single routines does not count, so the warning may come though
+     * MySQL shows every routine. A partial revoke of {@code SELECT} on the schema takes the global one away, and a grant of {@code SELECT} on the schema
+     * shows no routines; {@code SHOW_ROUTINE} is a dynamic privilege, which no partial revoke takes from one schema.
+     */
+    private static void warnUnlessRoutinesShown(LoadOptions options, SessionGrants grants, String schema) throws SQLException
+    {
+        MySqlGrants granted = grants.get();
+        if (Stream.of("EXECUTE", "CREATE ROUTINE", "ALTER ROUTINE").anyMatch(privilege -> granted.hasOn(privilege, schema))
+            || granted.hasGlobal("SHOW_ROUTINE") || granted.hasGlobalOn("SELECT", schema)) {
+            return;
+        }
+        options.warnings().accept(new LoadWarning(LoadWarning.Kind.MISSING_ROUTINE_PRIVILEGE, schema, null, null, "SHOW GRANTS lists no EXECUTE, CREATE ROUTINE or ALTER"
+            + " ROUTINE privilege on the schema " + schema + " for this user, globally, on a matching schema pattern or from an active role, nor the global SHOW_ROUTINE"
+            + " privilege, nor a global SELECT privilege that no partial revoke takes from the schema."
+            + " MySQL shows a user without them only the routines it defined or holds a grant on, and says nothing of the others, so the model may lack some of the"
+            + " schema's functions and procedures. Grant the user the EXECUTE privilege on the schema"));
     }
 
     /** The grants of the current user, with those of its active roles, read once per load when a check first needs them. A user may always list its own grants. */
