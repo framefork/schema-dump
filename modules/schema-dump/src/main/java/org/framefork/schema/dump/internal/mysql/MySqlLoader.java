@@ -153,6 +153,7 @@ public final class MySqlLoader
         List<String> schemas = options.schemas().isEmpty() ? defaultSchemas(connection) : options.schemas();
         Set<ObjectKind> kinds = options.kinds();
         List<DatabaseObject> objects = new ArrayList<>();
+        SessionGrants grants = new SessionGrants(connection);
         for (String schema : schemas) {
             // The routines take their schema's default collation, also without the kind.
             boolean withRoutines = kinds.contains(ObjectKind.FUNCTION) || kinds.contains(ObjectKind.PROCEDURE);
@@ -168,16 +169,16 @@ public final class MySqlLoader
                 objects.addAll(routines(connection, schema, selects, false));
             }
             if (kinds.contains(ObjectKind.TRIGGER)) {
-                objects.addAll(triggers(connection, schema, options));
+                objects.addAll(triggers(connection, grants, schema, options));
             }
             if (kinds.contains(ObjectKind.EVENT)) {
-                objects.addAll(events(connection, schema, options));
+                objects.addAll(events(connection, grants, schema, options));
             }
         }
         if (options.dependencies() == DependencyLoadMode.LOAD) {
             if (objects.stream().anyMatch(object -> object instanceof View view && view.definition() != null)) {
-                warnUnlessPrivileged(connection, null, "SELECT", "the tables and views of other schemas that a view's select reads, so the model may lack the objects that"
-                    + " the views need from them");
+                warnUnlessPrivileged(grants, null, "SELECT", "MySQL does not show a user without it the tables and views of other schemas that a view's select"
+                    + " reads, so the model may lack the objects that the views need from them");
             }
             objects.addAll(dependencies(connection, objects));
         }
@@ -783,18 +784,20 @@ public final class MySqlLoader
 
     /**
      * The triggers of the schema's tables that the options select, in the order in which they fire on each table, timing and event. MySQL shows a user only
-     * the triggers of the tables on which it has the {@code TRIGGER} privilege, and says nothing of the others; the loader warns when it cannot confirm the
-     * privilege on the schema.
+     * the triggers of the tables on which it has the {@code TRIGGER} privilege, and says nothing of the others; the loader warns when {@code SHOW GRANTS}
+     * does not confirm the privilege on the schema, and says how many triggers MySQL showed.
      */
-    private static List<Trigger> triggers(Connection connection, String schema, LoadOptions options) throws SQLException
+    private static List<Trigger> triggers(Connection connection, SessionGrants grants, String schema, LoadOptions options) throws SQLException
     {
         List<TriggerRow> rows = new ArrayList<>();
+        int visible = 0;
         try (PreparedStatement statement = connection.prepareStatement(
             "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER, DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?"
                 + " ORDER BY EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORDER")) {
             statement.setString(1, schema);
             try (ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
+                    visible++;
                     String table = requireValue(rs.getString(2), "EVENT_OBJECT_TABLE");
                     if (options.selects(schema, table)) {
                         rows.add(new TriggerRow(name(schema, requireValue(rs.getString(1), "TRIGGER_NAME")), name(schema, table), new Trigger.Action(
@@ -804,7 +807,9 @@ public final class MySqlLoader
                 }
             }
         }
-        warnUnlessPrivileged(connection, schema, "TRIGGER", "the triggers of its tables");
+        // The count is of the whole schema, before the includes and excludes, as it tells which of the schema's tables the user has the privilege on.
+        warnUnlessPrivileged(grants, schema, "TRIGGER", "MySQL shows a user only the triggers of the tables on which it has the privilege, and says nothing of the"
+            + " others. MySQL showed this user " + visible + (visible == 1 ? " trigger" : " triggers") + " in the whole schema, so the model may lack some");
         List<Trigger> result = new ArrayList<>();
         for (TriggerRow row : rows) {
             Definition definition;
@@ -834,7 +839,7 @@ public final class MySqlLoader
      * The events of the schema that the options select. MySQL shows a user only the events of the schemas on which it has the {@code EVENT} privilege, and
      * says nothing of the others; the loader warns when it cannot confirm the privilege.
      */
-    private static List<Event> events(Connection connection, String schema, LoadOptions options) throws SQLException
+    private static List<Event> events(Connection connection, SessionGrants grants, String schema, LoadOptions options) throws SQLException
     {
         List<EventRow> rows = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement("SELECT EVENT_NAME, DEFINER, EVENT_COMMENT FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?")) {
@@ -848,7 +853,7 @@ public final class MySqlLoader
                 }
             }
         }
-        warnUnlessPrivileged(connection, schema, "EVENT", "its events");
+        warnUnlessPrivileged(grants, schema, "EVENT", "MySQL does not show a user without it the schema's events, so the model may lack some of them");
         List<Event> result = new ArrayList<>();
         for (EventRow row : rows) {
             ObjectName name = row.name();
@@ -876,39 +881,59 @@ public final class MySqlLoader
     }
 
     /**
-     * Logs a warning when {@code information_schema} cannot confirm that the user has the privilege on the whole schema, at the global or the schema
-     * level, without which MySQL silently shows the user fewer of the schema's objects. A privilege that only a role gives, or a grant on a pattern of
-     * schemas, cannot be confirmed so.
+     * Logs a warning when {@code SHOW GRANTS} lists no grant of the privilege to the user on the whole schema, at the global or the schema level, by a schema
+     * pattern or from a role that is active in the session, without which MySQL silently shows the user fewer of the schema's objects. A grant on single
+     * tables does not count.
      *
      * @param schema the schema, or null for the global privilege alone
+     * @param consequence what MySQL does without the privilege, and what the model may lack, as a sentence without its full stop
      */
-    private static void warnUnlessPrivileged(Connection connection, @Nullable String schema, String privilege, String what) throws SQLException
+    private static void warnUnlessPrivileged(SessionGrants grants, @Nullable String schema, String privilege, String consequence) throws SQLException
     {
-        try (PreparedStatement statement = connection.prepareStatement("""
-            SELECT COUNT(*) FROM (
-                SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = (SELECT grantee FROM me) AND PRIVILEGE_TYPE = ?
-                UNION ALL
-                SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = (SELECT grantee FROM me) AND PRIVILEGE_TYPE = ? AND TABLE_SCHEMA = ?
-            ) granted
-            """.replace("FROM me", "FROM (SELECT CONCAT('''', LEFT(CURRENT_USER(), CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1),"
-                + " '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''') AS grantee) me"))) {
-            statement.setString(1, privilege);
-            statement.setString(2, privilege);
-            // No schema matches a null one, so only the global privilege counts.
-            statement.setString(3, schema);
-            try (ResultSet rs = statement.executeQuery()) {
-                if (rs.next() && rs.getLong(1) > 0) {
-                    return;
-                }
-            }
-        }
-        if (schema == null) {
-            LOGGER.log(System.Logger.Level.WARNING, "Cannot confirm that this user has the global " + privilege + " privilege, without which MySQL does not show it " + what
-                + ". Grant the user the privilege on every schema");
+        MySqlGrants granted = grants.get();
+        if (schema == null ? granted.hasGlobal(privilege) : granted.hasOn(privilege, schema)) {
             return;
         }
-        LOGGER.log(System.Logger.Level.WARNING, "Cannot confirm that this user has the " + privilege + " privilege on the schema " + schema + ", without which MySQL"
-            + " does not show it " + what + ", so the model may lack some of them. Grant the user the privilege on the schema");
+        if (schema == null) {
+            LOGGER.log(System.Logger.Level.WARNING, "SHOW GRANTS lists no global " + privilege + " privilege for this user, neither directly nor from an active role. "
+                + consequence + ". Grant the user the privilege on every schema");
+            return;
+        }
+        LOGGER.log(System.Logger.Level.WARNING, "SHOW GRANTS lists no " + privilege + " privilege on the schema " + schema + " for this user, globally, on a matching"
+            + " schema pattern or from an active role. " + consequence + ". Grant the user the privilege on the schema");
+    }
+
+    /** The grants of the current user, with those of its active roles, read once per load when a check first needs them. A user may always list its own grants. */
+    private static final class SessionGrants
+    {
+
+        private final Connection connection;
+
+        private @Nullable MySqlGrants grants;
+
+        SessionGrants(Connection connection)
+        {
+            this.connection = connection;
+        }
+
+        MySqlGrants get() throws SQLException
+        {
+            MySqlGrants read = grants;
+            if (read != null) {
+                return read;
+            }
+            List<String> statements = new ArrayList<>();
+            try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SHOW GRANTS")) {
+                while (rs.next()) {
+                    statements.add(Objects.requireNonNullElse(rs.getString(1), ""));
+                }
+            }
+            try (Statement statement = connection.createStatement(); ResultSet rs = statement.executeQuery("SELECT @@GLOBAL.partial_revokes")) {
+                read = MySqlGrants.parse(statements, rs.next() && rs.getBoolean(1));
+            }
+            grants = read;
+            return read;
+        }
     }
 
     private static DataType dataType(String sql, String dataType, @Nullable String characterSet, @Nullable String collation)

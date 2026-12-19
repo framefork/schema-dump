@@ -203,8 +203,13 @@ MySQL needs these privileges:
 - `EXECUTE` on the schemas, to see their routines. Without it the model has no routines, and the load does not fail.
 - `SHOW VIEW`, to read the select of a view.
 - The global `SHOW_ROUTINE`, to read the body of a routine that the user did not create.
-- `TRIGGER` on the tables, to see their triggers, and `EVENT` on the schemas, to see their events. MySQL shows a user without them none of these, and says nothing. The loader logs a warning
-  through `System.Logger` when it cannot confirm them on a schema, at the global or the schema level, and loads what MySQL shows.
+- `TRIGGER` on the tables, to see their triggers, and `EVENT` on the schemas, to see their events. MySQL shows a user without them none of these, and says nothing. The loader logs a warning through
+  `System.Logger` when `SHOW GRANTS` does not list them on a schema, and loads what MySQL shows. The grants of the roles that are active in the session count, by default or through
+  `activate_all_roles_on_login`. A global grant counts unless a partial revoke takes it from the schema. When another role's grant on the schema lifts the revoke, `SHOW GRANTS` lists no revoke; when
+  it lists both lines, which happens for a name with `_`, MySQL hides the objects, and the loader warns. Without `partial_revokes`, a grant on the schema's exact name, one without `_`, `%` or `\`,
+  counts alone; without one, every grant on a pattern of schemas that matches has to carry the privilege. An escaped name such as `` `my\_db` `` is such a pattern, as MySQL uses another matching
+  pattern first for a user with an active role. Under `partial_revokes`, MySQL reads `_`, `%` and `\` in a schema grant as themselves, and so does the loader. A grant on single tables does not
+  count, so the warning about `TRIGGER` says how many triggers MySQL showed in the schema.
 
 Without `SHOW VIEW` or `SHOW_ROUTINE`, the load fails by default. With `unreadableDefinitions(SIGNATURES)`, the model holds such an object with its signature only. You can also leave out the views and
 routines with the `kinds` option.
@@ -316,7 +321,7 @@ complete.
 - A MySQL view that calls a function of a schema that the file does not hold fails to load: `VIEW_ROUTINE_USAGE` does not report such a call, so the loader cannot read the
   function as a dependency.
 - MySQL shows a user the tables and views that a view's select reads only in the schemas that the user may read, so the edges of a view to other schemas can be missing. The loader
-  warns when it cannot confirm that the user has the global `SELECT` privilege.
+  warns when `SHOW GRANTS` does not list the global `SELECT` privilege.
 - MySQL keeps no SQL mode of a view, but derives in it whether a computed column of the view may be null: in a strict mode it may. A file creates each view in the SQL mode of
   the session that loads it, so a view that was created in another one, such as by a `mysqldump` file in `NO_AUTO_VALUE_ON_ZERO`, loads with other nullable columns.
 - A MySQL file leaves out the character set and collation that a view or routine was created with (`character_set_client`, `collation_connection`): every object is created after
