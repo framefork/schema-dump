@@ -67,7 +67,7 @@ abstract class PostgresGoldenSuite
     static final Set<ObjectKind> JOOQ_KINDS = EnumSet.of(ObjectKind.SCHEMA, ObjectKind.TYPE, ObjectKind.DOMAIN, ObjectKind.SEQUENCE, ObjectKind.TABLE, ObjectKind.FUNCTION,
         ObjectKind.PROCEDURE, ObjectKind.VIEW, ObjectKind.MATERIALIZED_VIEW);
 
-    /** The schemas of a fixture whose file does not say otherwise. */
+    /** The schemas of a fixture whose file does not say otherwise, of which it loads the ones the file creates. */
     private static final List<String> SCHEMAS = List.of("app", "app_reporting");
 
     private static final Pattern FIXTURE_SCHEMAS = Pattern.compile("^-- schemas: (.+)$", Pattern.MULTILINE);
@@ -768,6 +768,33 @@ abstract class PostgresGoldenSuite
         }
     }
 
+    /**
+     * A schema that the options name and that {@code pg_namespace} does not have fails the load, which names every such schema. A schema without objects
+     * loads empty, and so does one in which the role has no {@code USAGE}. Without schemas in the options, the loader takes the current schema, which
+     * PostgreSQL picks among the ones of the {@code search_path} that exist.
+     */
+    @Test
+    void aMissingSchemaFailsTheLoadAndAnEmptyOneLoads() throws Exception
+    {
+        load("missing-schemas", "CREATE SCHEMA empty_schema; CREATE SCHEMA hidden; CREATE TABLE hidden.t (id int); CREATE ROLE schema_dump_no_usage LOGIN PASSWORD 'no_usage';");
+        try (Connection connection = connection("missing-schemas"); Statement statement = connection.createStatement()) {
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("aap").build()))
+                .isInstanceOf(SQLException.class).hasMessage("Cannot load the schema 'aap': it does not exist, or this user cannot see it");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("missing_one", "empty_schema", "missing_two").build()))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("Cannot load the schemas 'missing_one', 'missing_two': each does not exist, or this user cannot see it");
+            assertThat(SchemaLoader.load(connection, LoadOptions.builder().schemas("empty_schema").build()).objects()).singleElement()
+                .satisfies(object -> assertThat(object.name().name()).isEqualTo("empty_schema"));
+
+            statement.execute("SET search_path = missing_one, empty_schema");
+            SchemaModel current = SchemaLoader.load(connection, LoadOptions.builder().build());
+            assertThat(current.schemas()).containsExactly("empty_schema");
+        }
+        try (Connection connection = DriverManager.getConnection(url("missing-schemas"), "schema_dump_no_usage", "no_usage")) {
+            assertThat(SchemaLoader.load(connection, LoadOptions.builder().schemas("hidden").build()).schemas()).containsExactly("hidden");
+        }
+    }
+
     /** A load of some kinds holds what a load of every kind holds of those kinds, besides the dependencies. */
     @Test
     void aLoadOfSomeKindsHoldsWhatAFullLoadHoldsOfThem() throws Exception
@@ -808,8 +835,11 @@ abstract class PostgresGoldenSuite
 
     private static List<String> schemas(String fixture) throws IOException
     {
-        Matcher schemas = FIXTURE_SCHEMAS.matcher(sql(fixture));
-        return schemas.find() ? List.of(schemas.group(1).split(", ")) : SCHEMAS;
+        String sql = sql(fixture);
+        Matcher schemas = FIXTURE_SCHEMAS.matcher(sql);
+        // Of the default schemas, the ones the fixture creates: a load fails on a schema that does not exist.
+        return schemas.find() ? List.of(schemas.group(1).split(", "))
+            : SCHEMAS.stream().filter(schema -> Pattern.compile("^CREATE SCHEMA " + schema + "\\b", Pattern.MULTILINE).matcher(sql).find()).toList();
     }
 
     private static String sql(String fixture) throws IOException

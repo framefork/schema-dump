@@ -1287,6 +1287,45 @@ abstract class MySqlGoldenSuite
         }
     }
 
+    /**
+     * A schema that the options name and that does not exist fails the load, which names every such schema; a schema that exists without objects loads
+     * empty.
+     */
+    @Test
+    void aMissingSchemaFailsTheLoadAndAnEmptyOneLoads() throws Exception
+    {
+        try (Connection connection = root(); Statement statement = connection.createStatement()) {
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("aap").build()))
+                .isInstanceOf(SQLException.class).hasMessage("Cannot load the schema 'aap': it does not exist, or this user cannot see it");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("missing_one", "app", "missing_two").build()))
+                .isInstanceOf(SQLException.class)
+                .hasMessage("Cannot load the schemas 'missing_one', 'missing_two': each does not exist, or this user cannot see it");
+
+            statement.execute("CREATE DATABASE `empty_schema`");
+            try {
+                assertThat(SchemaLoader.load(connection, LoadOptions.builder().schemas("empty_schema").build()).objects()).singleElement().isInstanceOf(Schema.class);
+            } finally {
+                statement.execute("DROP DATABASE `empty_schema`");
+            }
+        }
+    }
+
+    /** MySQL does not show a user a schema in which it has no privilege, so a load of that schema fails as a load of one that does not exist. */
+    @Test
+    void aSchemaInWhichTheUserHasNoPrivilegeFailsTheLoad() throws Exception
+    {
+        withUser("schemaless_reader", List.of("GRANT SELECT, SHOW VIEW ON `app`.* TO {user}"), () -> {
+            try (Connection connection = DriverManager.getConnection("jdbc:mysql://" + container.getHost() + ":" + container.getMappedPort(3306) + "/", "schemaless_reader",
+                "schemaless_reader")) {
+                assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("app", "definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                    .build()))
+                    .isInstanceOf(SQLException.class).hasMessage("Cannot load the schema 'definers': it does not exist, or this user cannot see it");
+                assertThat(SchemaLoader.load(connection, LoadOptions.builder().schemas("app").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build())
+                    .objects(Table.class)).isNotEmpty();
+            }
+        });
+    }
+
     /** Runs a fixture file one statement at a time, without its comment lines. */
     private static void load(Statement statement, String fixture) throws IOException, SQLException
     {

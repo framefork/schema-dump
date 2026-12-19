@@ -30,6 +30,7 @@ import org.framefork.schema.dump.SchemaModel;
 import org.framefork.schema.dump.Sequence;
 import org.framefork.schema.dump.Table;
 import org.framefork.schema.dump.View;
+import org.framefork.schema.dump.internal.MissingSchemas;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -212,11 +213,17 @@ public final class PostgresLoader
     {
     }
 
-    /** @throws SQLException when the options name no schema and the connection has no current one */
+    /**
+     * @throws SQLException when the options name no schema and the connection has no current one, or name a schema that {@code pg_namespace} does not
+     *     have; a schema that is there but whose objects the user may not see loads as it is
+     */
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
     {
         List<String> schemas = options.schemas().isEmpty() ? defaultSchemas(connection) : options.schemas();
         PostgresCatalog catalog = new PostgresCatalog(connection);
+        if (!options.schemas().isEmpty()) {
+            MissingSchemas.failOnMissing(schemas, Set.copyOf(catalog.inSchemas("SELECT nspname FROM pg_namespace WHERE nspname = ANY (?)", schemas, row -> row.getString(1))));
+        }
         PostgresExtensionObjects leftOut = PostgresExtensionObjects.leftOut(catalog, options.extensionObjects());
 
         Set<ObjectKind> kinds = options.kinds();

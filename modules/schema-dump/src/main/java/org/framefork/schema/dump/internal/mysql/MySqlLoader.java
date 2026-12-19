@@ -41,6 +41,7 @@ import org.framefork.schema.dump.Trigger;
 import org.framefork.schema.dump.UnreadableDefinitionMode;
 import org.framefork.schema.dump.View;
 import org.framefork.schema.dump.internal.LoadEdges;
+import org.framefork.schema.dump.internal.MissingSchemas;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -98,6 +99,9 @@ public final class MySqlLoader
      */
     public static SchemaModel load(Connection connection, LoadOptions options) throws SQLException
     {
+        if (!options.schemas().isEmpty()) {
+            MissingSchemas.failOnMissing(options.schemas(), visibleSchemas(connection, options.schemas()));
+        }
         String wanted = switch (options.generatedInvisiblePrimaryKeys()) {
             case SERVER -> null;
             case SHOW -> "1";
@@ -265,6 +269,23 @@ public final class MySqlLoader
             throw new SQLException("The connection has no current database to load; name the schemas in the load options");
         }
         return List.of(catalog);
+    }
+
+    /** The schemas of the list that {@code information_schema.SCHEMATA} shows the user, which leaves out the ones the user has no privilege in. */
+    private static Set<String> visibleSchemas(Connection connection, List<String> schemas) throws SQLException
+    {
+        Set<String> result = new HashSet<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?")) {
+            for (String schema : schemas) {
+                statement.setString(1, schema);
+                try (ResultSet rs = statement.executeQuery()) {
+                    if (rs.next()) {
+                        result.add(schema);
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     private static @Nullable Schema schema(Connection connection, String schema, boolean dependency) throws SQLException

@@ -66,7 +66,7 @@ The load options decide which objects the loader reads. They never decide how th
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `schemas` | the connection's current database (MySQL) or schema (PostgreSQL) | The schemas to read. |
+| `schemas` | the connection's current database (MySQL) or schema (PostgreSQL) | The schemas to read. The load fails, naming them all, when a schema named here does not exist or the user cannot see it: on MySQL, a user without any privilege in a schema does not see it. |
 | `includes` | every object | Regular expressions matched against the whole `schema.object`. A routine matches by its name without arguments, so a pattern takes every overload of it or none. |
 | `excludes` | none | Regular expressions matched after the includes. |
 | `kinds` | every kind | The object kinds to select, such as `TABLE` or `VIEW`. The loader skips the catalog queries of the kinds it leaves out. |

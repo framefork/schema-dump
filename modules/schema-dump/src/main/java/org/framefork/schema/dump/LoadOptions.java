@@ -56,7 +56,10 @@ public final class LoadOptions
         return new Builder();
     }
 
-    /** The schemas to load; empty means the connection's current database on MySQL and its current schema on PostgreSQL. */
+    /**
+     * The schemas to load; empty means the connection's current database on MySQL and its current schema on PostgreSQL. The load fails on a schema named
+     * here that does not exist or that the user cannot see, as MySQL hides a schema from a user without any privilege in it.
+     */
     public List<String> schemas()
     {
         return schemas;
