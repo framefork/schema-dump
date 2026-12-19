@@ -1,7 +1,7 @@
 # schema-dump
 
-schema-dump reads the schema of a live MySQL or PostgreSQL database through JDBC and writes it as one SQL file. The same schema and the same options give the same bytes, so you can commit the file and
-review a schema change as a diff.
+schema-dump reads the schema of a live MySQL or PostgreSQL database through JDBC and writes it as one SQL file. The same schema, the same options and the same session settings give the
+same bytes, so you can commit the file and review a schema change as a diff. See [Session](#session) for the settings that change the file.
 
 The library works in two parts:
 
@@ -19,7 +19,7 @@ Gradle:
 
 ```kotlin
 dependencies {
-    implementation("org.framefork:schema-dump:0.1.0")
+    implementation("org.framefork:schema-dump:0.3.0")
 }
 ```
 
@@ -29,7 +29,7 @@ Maven:
 <dependency>
     <groupId>org.framefork</groupId>
     <artifactId>schema-dump</artifactId>
-    <version>0.1.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 
@@ -286,6 +286,18 @@ A PostgreSQL routine body that the database keeps parsed, such as `BEGIN ATOMIC 
 A reader finds the annotations and placeholders with the classes of `org.framefork.schema.dump.format`: `Annotations`, `ColumnAnnotation`, `MySqlViewPlaceholder`, `MySqlRoutinePlaceholder`,
 `PostgresViewPlaceholder`, `PostgresRoutinePlaceholder` and `PostgresBodyQuote`.
 
+### Session
+
+The database prints parts of a definition in the settings of the session that the loader reads through, so two sessions with different settings can give different files of the same schema. To
+get the same bytes from every machine, set these on the connection before the load:
+
+- PostgreSQL `TimeZone`, which pgJDBC sets to the JVM's time zone. It changes the bounds of partitions and the `timestamptz` constants of defaults and checks.
+- PostgreSQL `DateStyle`, `IntervalStyle`, `extra_float_digits` and `bytea_output`, which change how constants print, and `quote_all_identifiers`, which quotes every name.
+- PostgreSQL `search_path`: names in the schemas on it print without their schema, and with `sessionPreamble` the file sets it.
+- MySQL `time_zone`. It changes the constant defaults of `TIMESTAMP` columns. The file states no time zone, so a file dumped at `+02:00` and loaded at `UTC` moves such a default by two hours.
+- MySQL `sql_mode` with `ANSI_QUOTES`, and `sql_quote_show_create` off, make the render fail, see the limits below.
+- MySQL `show_gipk_in_create_table_and_information_schema`, see the `generatedInvisiblePrimaryKeys` load option.
+
 ### Limits
 
 The file does not always load into an empty server, and a database that it loads into does not always hold everything the source held. These are the cases known so far; the list is not
@@ -308,6 +320,10 @@ complete.
 - PostgreSQL prints the select of a view of bare `VALUES` as `FROM (VALUES …) "*VALUES*"`, and prints it as `FROM ( VALUES …)` once that select is loaded again. A file with such a view
   loads, and the database it loads into renders it with that one difference, the same meaning. From there on it renders the same however often it is loaded again.
 - PostgreSQL: the options of a foreign table's columns are not dumped; the options of the foreign table itself are.
+- PostgreSQL: the dependency render modes `RENDER` and `FAIL` follow only the rows that a function returns and the types of columns and domains. A view over a table that the file does
+  not hold, a foreign key to such a table, or a trigger whose function the file does not hold renders without an error, fails to load, and `missingDependencies()` stays empty.
+- PostgreSQL: the sequence of an identity column is not in the model, and no edge leads to it. A table whose column default takes values from such a sequence with `nextval` fails to
+  load when the file does not hold the identity column's table, or creates the borrowing table first, which happens in both orders when its name sorts first.
 - The file holds no user mappings, event triggers, publications or statistics objects, and no roles: the `owners`, `grants` and `rowLevelSecurity` options need the roles to exist
   where it loads. It holds no default privileges (`ALTER DEFAULT PRIVILEGES`) and no privileges on the database itself or on the objects outside the loaded schemas, apart from the foreign
   servers and wrappers. It never holds the objects that an extension
@@ -326,7 +342,11 @@ complete.
 - A MySQL view that calls a function of a schema that the file does not hold fails to load: `VIEW_ROUTINE_USAGE` does not report such a call, so the loader cannot read the
   function as a dependency.
 - MySQL shows a user the tables and views that a view's select reads only in the schemas that the user may read, so the edges of a view to other schemas can be missing. The loader
-  warns when `SHOW GRANTS` does not list the global `SELECT` privilege and the model holds the select of a view, whatever the dependency mode.
+  warns when `SHOW GRANTS` does not list the global `SELECT` privilege, or lists a partial revoke of it, and the model holds the select of a view, whatever the dependency mode.
+- The MySQL renderer fails with `Not a SHOW CREATE statement` on a model loaded in a session whose SQL mode has `ANSI_QUOTES`, or with `sql_quote_show_create` off, because MySQL then
+  prints the names in double quotes or bare. Load the model in a session without them.
+- The MySQL renderer writes the bodies of routines, triggers and events with `\n` line ends where MySQL stored `\r\n`, inside their string literals too, so a body that compares a value
+  with such a literal behaves differently in the database that the file loads into.
 - MySQL keeps no SQL mode of a view, but derives in it whether a computed column of the view may be null: in a strict mode it may. A file creates each view in the SQL mode of
   the session that loads it, so a view that was created in another one, such as by a `mysqldump` file in `NO_AUTO_VALUE_ON_ZERO`, loads with other nullable columns.
 - A MySQL file leaves out the character set and collation that a view or routine was created with (`character_set_client`, `collation_connection`): every object is created after
