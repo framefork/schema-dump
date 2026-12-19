@@ -178,7 +178,8 @@ revoked from the source's owner is not revoked from it, and the privileges that 
 ### Serial sequences
 
 On PostgreSQL, a `serial` column owns a sequence named `<table>_<column>_seq`. The file holds such a sequence only when it also holds, as selected objects, every table and view that has a column with
-it. So the excludes or the kinds that leave out such a table also leave out its sequence, even with `SEQUENCE` in the kinds.
+it. So the excludes or the kinds that leave out such a table also leave out its sequence, even with `SEQUENCE` in the kinds. The exception is a sequence that another object of the file
+uses, such as a table whose column default borrows the sequence of a table that is left out: then the file holds the sequence, without its `OWNED BY`, so that the file loads.
 
 ## The model
 

@@ -310,6 +310,28 @@ class PostgresRendererTest
                 "CREATE TABLE app.z");
     }
 
+    /**
+     * The sequence of a serial column goes with its table, unless another table of the file borrows it in a default: then the file holds it, without the
+     * ownership by the table it leaves out.
+     */
+    @Test
+    void aSerialSequenceThatAnotherTableBorrowsStaysWithoutItsTable()
+    {
+        Sequence sequence = new Sequence(name("app", "lender_id_seq"), INTEGER, 1, 1, 1, 2147483647, false, List.of(name("app", "lender")), null, false,
+            List.of(new Reference(ObjectKind.TABLE, name("app", "lender"), List.of(), Reference.Reason.OWNED_BY)), 1,
+            new Sequence.OwnedBy(name("app", "lender"), new Identifier("id", "id")), null, null, false);
+        Table borrower = table("borrower", List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true,
+            "nextval('app.lender_id_seq'::regclass)", null, null, null, true, null, false, false, null, false)),
+            List.of(new Reference(ObjectKind.SEQUENCE, sequence.name(), List.of(), Reference.Reason.RELATION_USAGE)));
+        Table other = table("other", List.of(), List.of());
+
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(borrower, sequence), null), defaults()))
+            .startsWith("CREATE SEQUENCE app.lender_id_seq AS integer START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 2147483647;\n\nCREATE TABLE app.borrower (")
+            .doesNotContain("OWNED BY");
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(other, sequence), null), defaults()))
+            .doesNotContain("lender_id_seq");
+    }
+
     @Test
     void aTriggerOrRuleFollowsItsTableWithItsStateAndComment()
     {

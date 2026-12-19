@@ -85,7 +85,7 @@ final class PostgresDependencyLoader
             SELECT 'pg_proc'::regclass, p.oid, CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, p.pronamespace, p.proname, NULL, p.oid, NULL, NULL
             FROM pg_proc p
             UNION ALL
-            SELECT 'pg_attrdef'::regclass, d.oid, 'TABLE', t.relnamespace, t.relname, NULL, 0::oid, NULL, NULL
+            SELECT 'pg_attrdef'::regclass, d.oid, CASE t.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END, t.relnamespace, t.relname, NULL, 0::oid, NULL, NULL
             FROM pg_attrdef d
             JOIN pg_class t ON t.oid = d.adrelid
             UNION ALL

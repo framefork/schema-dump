@@ -84,7 +84,7 @@ import org.jspecify.annotations.Nullable;
  * These are the objects that the model marks as dependencies, and the selected views that a rendered function needs when the view mode is
  * {@link CodeMode#NONE}. A range type that only its multirange type needs gets the annotation too. {@link RenderOptions#dependencies()} decides whether the
  * file holds them. Of the sequences, the file leaves out one that a serial column of a table or view names, when the file does not hold that table or view
- * as a selected one.
+ * as a selected one and no other object of the file needs the sequence, other than as its owner.
  *
  * <p>Without {@link RenderOptions#annotations()}, the file holds no annotation lines but the column annotations.
  *
@@ -140,6 +140,14 @@ public final class PostgresRenderer
         Set<ObjectName> relations = model.objects().stream().filter(object -> object instanceof Table || object instanceof View).map(DatabaseObject::name)
             .collect(Collectors.toSet());
         Predicate<ObjectName> withItsTriggers = table -> selectedRelations.contains(table) || !relations.contains(table);
+        // A serial sequence goes with its tables, unless another object of the file takes values from it, such as a table whose default borrows it.
+        Set<ObjectName> usedSequences = selected.stream()
+            .filter(object -> !(object instanceof Trigger trigger) || withItsTriggers.test(trigger.table()))
+            .filter(object -> !(object instanceof Rule rule) || withItsTriggers.test(rule.table()))
+            .flatMap(object -> object.dependsOn().stream())
+            .filter(reference -> reference.kind() == ObjectKind.SEQUENCE && reference.reason() != Reference.Reason.OWNED_BY)
+            .map(Reference::name)
+            .collect(Collectors.toSet());
         Set<Routine> tableRoutines = tableRoutines(selected.stream().filter(Routine.class::isInstance).map(Routine.class::cast).toList());
         List<ObjectStatement> objects = new ArrayList<>();
         List<Later> later = new ArrayList<>();
@@ -152,7 +160,7 @@ public final class PostgresRenderer
                 case CompositeType type -> objects.add(new ObjectStatement(type, compositeType(type, false)));
                 case Domain domain -> objects.add(new ObjectStatement(domain, domain(domain, false, options, later)));
                 case Sequence sequence -> {
-                    if (selectedRelations.containsAll(sequence.serialColumnTables())) {
+                    if (selectedRelations.containsAll(sequence.serialColumnTables()) || usedSequences.contains(sequence.name())) {
                         RenderedObject statement = sequence(sequence, options);
                         objects.add(new ObjectStatement(sequence, statement));
                         Sequence.OwnedBy owner = sequence.ownedBy();

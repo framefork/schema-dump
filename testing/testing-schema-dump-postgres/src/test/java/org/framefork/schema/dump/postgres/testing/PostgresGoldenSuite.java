@@ -140,6 +140,7 @@ abstract class PostgresGoldenSuite
             jooqProfile().views(CodeMode.FULL).routines(CodeMode.SIGNATURES).annotations(true).build(), null));
         cases.add(of("constraints", "signatures_excludes-customer", load("constraints").excludes("app\\.customer"), Modes.SIGNATURES));
         cases.add(of("sequences", "signatures_excludes-serials-shared-1-own-seq", load("sequences").excludes("app\\.(serials|shared_1|own_seq)"), Modes.SIGNATURES));
+        cases.add(of("sequences", "signatures_excludes-lender-vlender", load("sequences").excludes("app\\.(lender|vlender)"), Modes.SIGNATURES));
         cases.add(of("types", "signatures_excludes-state-amount-address-over-checked-day-counter", load("types").excludes("app\\.(state|amount|address|over_checked|day|counter)"),
             Modes.SIGNATURES));
         cases.add(of("routines", "signatures_excludes-over-over-rows-customers-span-reported-customer-view-state",
@@ -596,6 +597,42 @@ abstract class PostgresGoldenSuite
 
             assertThat(all).contains("CREATE SEQUENCE app.serials_id_seq ", "CREATE SEQUENCE app.plain ");
             assertThat(sequences).contains("CREATE SEQUENCE app.plain ").doesNotContain("CREATE SEQUENCE app.serials_id_seq ", "CREATE TABLE");
+        }
+    }
+
+    /**
+     * The serial sequence of a table that the file leaves out is in the file when another table or a view borrows it in a default, without its
+     * ownership, so the file loads into an empty database; with both tables, the file holds it once, with its ownership.
+     */
+    @Test
+    void aSerialSequenceThatAnotherTableBorrowsLoadsWithoutItsTable() throws Exception
+    {
+        String withoutLender;
+        String withBoth;
+        try (Connection connection = connection("sequences")) {
+            withoutLender = SchemaRenderer.render(SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas("sequences")).excludes("app\\.(lender|vlender)").build()),
+                RenderOptions.defaults());
+            withBoth = SchemaRenderer.render(SchemaLoader.load(connection, LoadOptions.builder().schemas(schemas("sequences")).build()), RenderOptions.defaults());
+        }
+        assertThat(withoutLender).containsOnlyOnce("CREATE SEQUENCE app.lender_id_seq ").containsOnlyOnce("CREATE SEQUENCE app.vlender_id_seq ")
+            .contains("CREATE TABLE app.borrower ", "CREATE VIEW app.vborrower ")
+            .doesNotContain("CREATE TABLE app.lender ", "OWNED BY app.lender.", "CREATE TABLE app.vlender ", "OWNED BY app.vlender.");
+        assertThat(withBoth).containsOnlyOnce("CREATE SEQUENCE app.lender_id_seq ").contains("ALTER SEQUENCE app.lender_id_seq OWNED BY app.lender.id");
+
+        try (Connection connection = DriverManager.getConnection(target.getJdbcUrl(), target.getUsername(), target.getPassword());
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE DATABASE \"sequences-without-lender\"");
+        }
+        apply("sequences-without-lender", "sequences-without-lender", withoutLender);
+        try (Connection connection = targetConnection("sequences-without-lender"); Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("INSERT INTO app.borrower DEFAULT VALUES RETURNING id")) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getInt(1)).isEqualTo(1);
+        }
+        try (Connection connection = targetConnection("sequences-without-lender"); Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("INSERT INTO app.vborrower DEFAULT VALUES RETURNING x")) {
+            assertThat(rows.next()).isTrue();
+            assertThat(rows.getInt(1)).isEqualTo(1);
         }
     }
 
