@@ -86,7 +86,7 @@ public final class MySqlLoader
     private static final System.Logger LOGGER = System.getLogger(MySqlLoader.class.getName());
 
     /** The edges that a file follows to the objects it needs: a view's to what its select reads and calls. A foreign key loads without its table. */
-    static final Set<Reference.Reason> DEPENDENCY_REASONS = EnumSet.of(Reference.Reason.VIEW_USAGE, Reference.Reason.ROUTINE_USAGE);
+    static final Set<Reference.Reason> DEPENDENCY_REASONS = EnumSet.of(Reference.Reason.RELATION_USAGE, Reference.Reason.ROUTINE_USAGE);
 
     private MySqlLoader()
     {
@@ -586,7 +586,7 @@ public final class MySqlLoader
                 while (rs.next()) {
                     ObjectKind kind = "VIEW".equals(rs.getString(4)) ? ObjectKind.VIEW : ObjectKind.TABLE;
                     result.computeIfAbsent(requireValue(rs.getString(1), "VIEW_NAME"), ignored -> new ArrayList<>()).add(new Reference(kind,
-                        name(requireValue(rs.getString(2), "TABLE_SCHEMA"), requireValue(rs.getString(3), "TABLE_NAME")), List.of(), Reference.Reason.VIEW_USAGE));
+                        name(requireValue(rs.getString(2), "TABLE_SCHEMA"), requireValue(rs.getString(3), "TABLE_NAME")), List.of(), Reference.Reason.RELATION_USAGE));
                 }
             }
         }

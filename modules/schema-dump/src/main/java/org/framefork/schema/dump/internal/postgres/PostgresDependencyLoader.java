@@ -303,8 +303,8 @@ final class PostgresDependencyLoader
             case TABLE -> edge.foreignKey() ? Reference.Reason.FOREIGN_KEY
                 : dependent == ObjectKind.SEQUENCE && edge.deptype().equals("a") ? Reference.Reason.OWNED_BY
                 : dependent == ObjectKind.TABLE && edge.betweenRelations() ? Reference.Reason.INHERITANCE
-                : Reference.Reason.VIEW_USAGE;
-            case VIEW, MATERIALIZED_VIEW, SEQUENCE -> edge.foreignKey() ? null : Reference.Reason.VIEW_USAGE;
+                : Reference.Reason.RELATION_USAGE;
+            case VIEW, MATERIALIZED_VIEW, SEQUENCE -> edge.foreignKey() ? null : Reference.Reason.RELATION_USAGE;
             case TYPE, DOMAIN -> Reference.Reason.TYPE_USAGE;
             case FUNCTION, PROCEDURE -> Reference.Reason.ROUTINE_USAGE;
             case FOREIGN_SERVER, FOREIGN_DATA_WRAPPER -> Reference.Reason.SERVER_USAGE;

@@ -242,7 +242,7 @@ public final class PostgresRenderer
             }
             String grants = grants(target, access, object instanceof Schema ? null : schemaAccess.get(object.name().schema()), object.name().quotedSchema());
             if (options.grants() && !grants.isEmpty()) {
-                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, target, grants, Reference.Reason.VIEW_USAGE, schemaGrant(object, statement))));
+                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, target, grants, Reference.Reason.RELATION_USAGE, schemaGrant(object, statement))));
             }
         }
         if (object instanceof Table table) {
@@ -254,7 +254,7 @@ public final class PostgresRenderer
                     text.append(";\nALTER TABLE ").append(table.name().sql()).append(" FORCE ROW LEVEL SECURITY");
                 }
                 for (Table.Policy policy : table.policies()) {
-                    later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.POLICY, policy.name().name(), policy(table, policy), Reference.Reason.VIEW_USAGE,
+                    later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.POLICY, policy.name().name(), policy(table, policy), Reference.Reason.RELATION_USAGE,
                         List.of()), policy.dependsOn()));
                 }
             }
@@ -267,7 +267,7 @@ public final class PostgresRenderer
                         String sequenceTarget = "SEQUENCE " + identity.name().sql();
                         String grants = grants(sequenceTarget, sequenceAccess, schemaAccess.get(table.name().schema()), table.name().quotedSchema());
                         if (!grants.isEmpty()) {
-                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, sequenceTarget, grants, Reference.Reason.VIEW_USAGE,
+                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.GRANT, sequenceTarget, grants, Reference.Reason.RELATION_USAGE,
                                 schemaGrant(object, statement))));
                         }
                     }
@@ -279,7 +279,7 @@ public final class PostgresRenderer
                     if (identity != null && column.identity() != Column.Identity.NONE && column.local()) {
                         String value = setval(identity.name(), identity.lastValue(), identity.called(), identity.start());
                         if (value != null) {
-                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, column.name().name(), value, Reference.Reason.VIEW_USAGE,
+                            later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, column.name().name(), value, Reference.Reason.RELATION_USAGE,
                                 List.of())));
                         }
                     }
@@ -289,7 +289,7 @@ public final class PostgresRenderer
         if (object instanceof Sequence sequence && options.sequenceValues()) {
             String value = setval(sequence.name(), sequence.lastValue(), sequence.called(), sequence.start());
             if (value != null) {
-                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, "VALUE", value, Reference.Reason.VIEW_USAGE, List.of())));
+                later.add(new Later(RenderedObject.ownedBy(statement, StatementKind.SEQUENCE_VALUE, "VALUE", value, Reference.Reason.RELATION_USAGE, List.of())));
             }
         }
         return text.length() == statement.statement().length() ? each : new ObjectStatement(object, statement.withStatement(text.toString()));
@@ -797,7 +797,7 @@ public final class PostgresRenderer
             Column.NotNullConstraint notNull = column.notNullConstraint();
             if (style.separateInvalid() && notNull != null && !notNull.validated()) {
                 later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, notNull.name().name(), "ALTER TABLE " + quoted + " ADD CONSTRAINT "
-                    + notNull.name().sql() + " NOT NULL " + column.name().sql() + (notNull.noInherit() ? " NO INHERIT" : "") + " NOT VALID", Reference.Reason.VIEW_USAGE,
+                    + notNull.name().sql() + " NOT NULL " + column.name().sql() + (notNull.noInherit() ? " NO INHERIT" : "") + " NOT VALID", Reference.Reason.RELATION_USAGE,
                     List.of())));
             }
         }
@@ -834,7 +834,7 @@ public final class PostgresRenderer
                 }
             } else if (separate && (!constraint.validated() || duplicate || !cycles.back(constraint.dependsOn(), table).isEmpty())) {
                 removed.addAll(cycles.back(constraint.dependsOn(), table));
-                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, constraint.name().name(), alter, Reference.Reason.VIEW_USAGE, List.of()),
+                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.CONSTRAINT, constraint.name().name(), alter, Reference.Reason.RELATION_USAGE, List.of()),
                     constraint.dependsOn()));
             } else {
                 items.add("CONSTRAINT " + constraint.name().sql() + " " + definition);
@@ -869,7 +869,7 @@ public final class PostgresRenderer
                 removed.addAll(back);
                 // After the partitions are attached, an index of a partitioned table has to create and attach theirs, which ON ONLY leaves out.
                 String definition = table.type() == Table.Type.PARTITIONED ? index.definition().replaceFirst(" ON ONLY ", " ON ") : index.definition();
-                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.INDEX, index.name().name(), definition, Reference.Reason.VIEW_USAGE, List.of()),
+                later.add(new Later(RenderedObject.ownedBy(owner, StatementKind.INDEX, index.name().name(), definition, Reference.Reason.RELATION_USAGE, List.of()),
                     index.dependsOn()));
             } else {
                 statement.append(";\n").append(index.definition());
@@ -1036,7 +1036,7 @@ public final class PostgresRenderer
         RenderedObject result = new RenderedObject(view.name().schema(), view.name().name(), view.materialized() ? ObjectKind.MATERIALIZED_VIEW : ObjectKind.VIEW, headers,
             statement.toString());
         for (Index index : separated) {
-            later.add(new Later(RenderedObject.ownedBy(result, StatementKind.INDEX, index.name().name(), index.definition(), Reference.Reason.VIEW_USAGE, List.of()),
+            later.add(new Later(RenderedObject.ownedBy(result, StatementKind.INDEX, index.name().name(), index.definition(), Reference.Reason.RELATION_USAGE, List.of()),
                 index.dependsOn()));
         }
         return new RelationStatement(result, removed);
@@ -1283,8 +1283,8 @@ public final class PostgresRenderer
         };
         return new RenderedObject(StatementKind.TRIGGER, trigger.table().schema(), trigger.table().name(), trigger.name().name(), List.of(),
             "ALTER TABLE ONLY " + trigger.table().sql() + " " + change + " TRIGGER " + trigger.name().quotedName(),
-            List.of(new RenderedObject.Edge(new RenderedObject.Id(StatementKind.TRIGGER, root.schema(), root.name(), trigger.name().name()), Reference.Reason.VIEW_USAGE),
-                new RenderedObject.Edge(new RenderedObject.Id(ObjectKind.TABLE, trigger.table().schema(), trigger.table().name()), Reference.Reason.VIEW_USAGE)));
+            List.of(new RenderedObject.Edge(new RenderedObject.Id(StatementKind.TRIGGER, root.schema(), root.name(), trigger.name().name()), Reference.Reason.RELATION_USAGE),
+                new RenderedObject.Edge(new RenderedObject.Id(ObjectKind.TABLE, trigger.table().schema(), trigger.table().name()), Reference.Reason.RELATION_USAGE)));
     }
 
     /** The statement that sets when a trigger or rule fires, after another one, or the empty string for the default. */

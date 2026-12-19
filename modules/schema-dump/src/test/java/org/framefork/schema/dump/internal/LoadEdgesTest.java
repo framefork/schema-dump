@@ -55,7 +55,7 @@ class LoadEdgesTest
             new Reference(ObjectKind.FUNCTION, function.name(), List.of(), Reference.Reason.ROUTINE_USAGE),
             new Reference(ObjectKind.FUNCTION, function.name(), List.of(), Reference.Reason.ROUTINE_USAGE),
             new Reference(ObjectKind.VIEW, other.name(), List.of(), Reference.Reason.FOREIGN_KEY),
-            new Reference(ObjectKind.VIEW, new ObjectName("app", "missing", "`app`", "`missing`"), List.of(), Reference.Reason.VIEW_USAGE)));
+            new Reference(ObjectKind.VIEW, new ObjectName("app", "missing", "`app`", "`missing`"), List.of(), Reference.Reason.RELATION_USAGE)));
         RenderedObject functionStatement = RenderedObject.of(ObjectKind.FUNCTION, "app", "f", "CREATE FUNCTION `app`.`f`(a int)");
 
         List<RenderedObject> statements = LoadEdges.withObjectEdges(Dialect.MYSQL, List.of(

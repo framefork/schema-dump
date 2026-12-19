@@ -301,7 +301,7 @@ class PostgresRendererTest
         Sequence sequence = new Sequence(name("app", "z_id_seq"), INTEGER, 1, 1, 1, 2147483647, false, List.of(name("app", "z")), null, false,
             List.of(new Reference(ObjectKind.TABLE, name("app", "z"), List.of(), Reference.Reason.OWNED_BY)), 1, null, null, null, false);
         Table owner = table("z", List.of(new Column(new Identifier("id", "id"), INTEGER, null, Column.Identity.NONE, Column.Generation.NONE, true, "nextval('app.z_id_seq'::regclass)",
-            null, null, null, true, null, false, false, null, false)), List.of(new Reference(ObjectKind.SEQUENCE, sequence.name(), List.of(), Reference.Reason.VIEW_USAGE)));
+            null, null, null, true, null, false, false, null, false)), List.of(new Reference(ObjectKind.SEQUENCE, sequence.name(), List.of(), Reference.Reason.RELATION_USAGE)));
         SchemaModel model = new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(owner, second, sequence, first), null);
 
         assertThat(SchemaRenderer.render(model, defaults()).lines().filter(line -> line.startsWith("CREATE")).map(line -> line.substring(0, line.indexOf(" (") < 0 ? line.length()
