@@ -40,6 +40,7 @@ import org.framefork.schema.dump.GeneratedInvisiblePrimaryKeyMode;
 import org.framefork.schema.dump.Identifier;
 import org.framefork.schema.dump.Index;
 import org.framefork.schema.dump.LoadOptions;
+import org.framefork.schema.dump.LoadWarning;
 import org.framefork.schema.dump.ObjectKind;
 import org.framefork.schema.dump.ObjectName;
 import org.framefork.schema.dump.RenderOptions;
@@ -796,6 +797,111 @@ abstract class MySqlGoldenSuite
             assertThat(full.objects(Trigger.class)).hasSize(3);
             assertThat(full.objects(Event.class)).hasSize(2);
             assertThat(warnings).isEmpty();
+        }
+    }
+
+    /**
+     * A listener in the load options gets each warning with its kind, and nothing goes to the logger then; without one, the same messages go to the logger
+     * named after the loader's class, at {@code WARNING}.
+     */
+    @Test
+    void theWarningsGoToTheListenerOfTheLoadOptionsOrToTheLogger() throws Exception
+    {
+        try (Connection connection = restricted()) {
+            List<LoadWarning> received = new ArrayList<>();
+            List<String> logged = new ArrayList<>();
+            loadWarning(logged, () -> SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                .warnings(received::add).build()));
+            assertThat(logged).isEmpty();
+            assertThat(received).extracting(LoadWarning::kind).containsExactlyInAnyOrder(LoadWarning.Kind.MISSING_TRIGGER_PRIVILEGE, LoadWarning.Kind.MISSING_EVENT_PRIVILEGE,
+                LoadWarning.Kind.MISSING_GLOBAL_SELECT_PRIVILEGE);
+
+            List<LogRecord> records = new ArrayList<>();
+            Handler handler = new Handler()
+            {
+                @Override
+                public void publish(LogRecord record)
+                {
+                    records.add(record);
+                }
+
+                @Override
+                public void flush()
+                {
+                }
+
+                @Override
+                public void close()
+                {
+                }
+            };
+            Logger logger = Logger.getLogger("org.framefork.schema.dump.internal.mysql.MySqlLoader");
+            logger.addHandler(handler);
+            try {
+                SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build());
+            } finally {
+                logger.removeHandler(handler);
+            }
+            assertThat(records).allSatisfy(record -> {
+                assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+                assertThat(record.getLoggerName()).isEqualTo("org.framefork.schema.dump.internal.mysql.MySqlLoader");
+            });
+            assertThat(records).extracting(LogRecord::getMessage).containsExactlyInAnyOrderElementsOf(received.stream().map(LoadWarning::message).toList());
+        }
+    }
+
+    /**
+     * A listener that throws ends the load with its exception, and the loader sets the session variable back as after any failed load, also for an
+     * {@link Error} such as the {@link AssertionError} of a test's listener.
+     */
+    @Test
+    void aListenerThatThrowsEndsTheLoadAndLeavesTheSessionAsItWas() throws Exception
+    {
+        try (Connection connection = restricted()) {
+            assertThat(showGipk(connection)).isEqualTo("1");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                .generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.HIDE).warnings(warning -> {
+                    throw new IllegalStateException("refused: " + warning.kind());
+                }).build()))
+                .isInstanceOf(IllegalStateException.class).hasMessageStartingWith("refused: ");
+            assertThat(showGipk(connection)).isEqualTo("1");
+            assertThatThrownBy(() -> SchemaLoader.load(connection, LoadOptions.builder().schemas("definers").unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES)
+                .generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode.HIDE).warnings(warning -> {
+                    throw new AssertionError("failed: " + warning.kind());
+                }).build()))
+                .isInstanceOf(AssertionError.class).hasMessageStartingWith("failed: ");
+            assertThat(showGipk(connection)).isEqualTo("1");
+        }
+    }
+
+    /**
+     * A view whose table was dropped needs a table that does not exist, which MySQL's catalog still lists as the view's table: the loader warns with the
+     * table as the warning's object, also to a user with every privilege, and the model holds the view without the table.
+     */
+    @Test
+    void aViewOfADroppedTableWarnsOfTheMissingDependency() throws Exception
+    {
+        try (Connection root = root(); Statement statement = root.createStatement()) {
+            statement.execute("CREATE DATABASE `dangling`");
+            try {
+                statement.execute("CREATE TABLE `dangling`.`gone` (`id` int NOT NULL PRIMARY KEY)");
+                statement.execute("CREATE VIEW `dangling`.`orphan` AS SELECT `id` FROM `dangling`.`gone`");
+                statement.execute("DROP TABLE `dangling`.`gone`");
+                List<LoadWarning> received = new ArrayList<>();
+                SchemaModel model = SchemaLoader.load(root, LoadOptions.builder().schemas("dangling").warnings(received::add).build());
+                assertThat(model.objects(View.class)).extracting(view -> view.name().name()).containsExactly("orphan");
+                assertThat(model.objects(Table.class)).isEmpty();
+                assertThat(received).singleElement().satisfies(warning -> {
+                    assertThat(warning.kind()).isEqualTo(LoadWarning.Kind.HIDDEN_DEPENDENCY);
+                    assertThat(warning.schema()).isEqualTo("dangling");
+                    assertThat(warning.objectKind()).isEqualTo(ObjectKind.TABLE);
+                    assertThat(warning.object()).isNotNull().satisfies(object -> assertThat(object.is("dangling", "gone")).isTrue());
+                    assertThat(warning.message()).isEqualTo("The table dangling.gone, which a loaded object needs, does not exist or MySQL does not show it to this user, so"
+                        + " the model leaves it out");
+                });
+            } finally {
+                statement.execute("DROP DATABASE `dangling`");
+            }
         }
     }
 

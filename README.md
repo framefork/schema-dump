@@ -73,6 +73,7 @@ The load options decide which objects the loader reads. They never decide how th
 | `unreadableDefinitions` | `FAIL` | `FAIL` stops the load and names every object whose definition the user may not read, with the missing privilege. `SIGNATURES` keeps such an object with its signature only. |
 | `dependencies` | `LOAD` | `LOAD` also reads the objects that the selected ones need, and marks them as dependencies. `IGNORE` leaves them out. |
 | `extensionObjects` | `false` | PostgreSQL only: whether to read the objects that extensions own. |
+| `warnings` | log through `System.Logger` | A `Consumer<LoadWarning>` that receives each warning of the load, with its kind, the schema it is about, the kind and name of the object it is about, and its message. The default logs each at `WARNING` to the logger `org.framefork.schema.dump.internal.mysql.MySqlLoader`. Only the MySQL loader warns. |
 | `generatedInvisiblePrimaryKeys` | `SERVER` | MySQL only: whether the model holds the primary keys that MySQL generates, `my_row_id`, see below. `SERVER` leaves the session as the connection has it. `SHOW` and `HIDE` turn `show_gipk_in_create_table_and_information_schema` on or off for the session while the loader reads, and set it back after. |
 
 On PostgreSQL, the kinds `EXTENSION`, `FOREIGN_DATA_WRAPPER`, `FOREIGN_SERVER`, `TRIGGER` and `RULE` select the extensions of the schemas, the triggers and rules of the tables and views
@@ -204,8 +205,8 @@ MySQL needs these privileges:
 - `EXECUTE` on the schemas, to see their routines. Without it the model has no routines, and the load does not fail.
 - `SHOW VIEW`, to read the select of a view.
 - The global `SHOW_ROUTINE`, to read the body of a routine that the user did not create.
-- `TRIGGER` on the tables, to see their triggers, and `EVENT` on the schemas, to see their events. MySQL shows a user without them none of these, and says nothing. The loader logs a warning through
-  `System.Logger` when `SHOW GRANTS` does not list them on a schema, and loads what MySQL shows. The grants of the roles that are active in the session count, by default or through
+- `TRIGGER` on the tables, to see their triggers, and `EVENT` on the schemas, to see their events. MySQL shows a user without them none of these, and says nothing. The loader sends a warning to the
+  `warnings` listener when `SHOW GRANTS` does not list them on a schema, and loads what MySQL shows. The grants of the roles that are active in the session count, by default or through
   `activate_all_roles_on_login`. A global grant counts unless a partial revoke takes it from the schema. When another role's grant on the schema lifts the revoke, `SHOW GRANTS` lists no revoke; when
   it lists both lines, which happens for a name with `_`, MySQL hides the objects, and the loader warns. Without `partial_revokes`, a grant on the schema's exact name, one without `_`, `%` or `\`,
   counts alone; without one, every grant on a pattern of schemas that matches has to carry the privilege. An escaped name such as `` `my\_db` `` is such a pattern, as MySQL uses another matching

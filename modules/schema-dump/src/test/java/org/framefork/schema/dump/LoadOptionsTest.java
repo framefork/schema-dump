@@ -27,6 +27,21 @@ class LoadOptionsTest
     }
 
     @Test
+    void theWarningsGoToTheListenerOrByDefaultToTheLogger()
+    {
+        java.util.function.Consumer<LoadWarning> listener = warning -> { };
+
+        assertThat(LoadOptions.defaults().warnings()).isNotNull().isSameAs(LoadOptions.builder().build().warnings());
+        assertThat(LoadOptions.builder().warnings(listener).build().warnings()).isSameAs(listener);
+        assertThat(LoadOptions.builder().warnings(listener).build()).isEqualTo(LoadOptions.builder().warnings(listener).build())
+            .hasSameHashCodeAs(LoadOptions.builder().warnings(listener).build())
+            .isNotEqualTo(LoadOptions.defaults());
+        assertThatThrownBy(() -> LoadOptions.builder().warnings(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new LoadWarning(LoadWarning.Kind.HIDDEN_EVENT, null, null, null, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new LoadWarning(LoadWarning.Kind.HIDDEN_EVENT, "app", ObjectKind.EVENT, null, "hidden")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void theKindsReplaceEveryKind()
     {
         assertThat(LoadOptions.builder().kinds(ObjectKind.VIEW, ObjectKind.TABLE).build().kinds()).containsExactlyInAnyOrder(ObjectKind.TABLE, ObjectKind.VIEW);

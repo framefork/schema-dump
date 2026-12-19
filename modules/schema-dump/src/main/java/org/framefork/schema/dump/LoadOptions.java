@@ -7,12 +7,15 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import org.framefork.schema.dump.internal.mysql.MySqlLoader;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Which objects {@link SchemaLoader} reads. They never decide how the objects look in a file; {@link RenderOptions} do. Built with {@link #builder()};
- * every field has a default, and the builder rejects nulls. Immutable, with value semantics.
+ * every field has a default, and the builder rejects nulls. Immutable, with value semantics, in which the {@link #warnings()} listener counts by its own
+ * {@code equals}, usually its identity.
  */
 public final class LoadOptions
 {
@@ -25,6 +28,7 @@ public final class LoadOptions
     private final UnreadableDefinitionMode unreadableDefinitions;
     private final DependencyLoadMode dependencies;
     private final GeneratedInvisiblePrimaryKeyMode generatedInvisiblePrimaryKeys;
+    private final Consumer<LoadWarning> warnings;
     private final List<Pattern> includePatterns;
     private final List<Pattern> excludePatterns;
 
@@ -38,6 +42,7 @@ public final class LoadOptions
         this.unreadableDefinitions = builder.unreadableDefinitions;
         this.dependencies = builder.dependencies;
         this.generatedInvisiblePrimaryKeys = builder.generatedInvisiblePrimaryKeys;
+        this.warnings = builder.warnings;
         this.includePatterns = this.includes.stream().map(Pattern::compile).toList();
         this.excludePatterns = this.excludes.stream().map(Pattern::compile).toList();
     }
@@ -122,6 +127,16 @@ public final class LoadOptions
     }
 
     /**
+     * Where the loader sends each {@link LoadWarning}, as it meets it during the load; by default to the {@link System.Logger} named after the loader's
+     * class, {@code org.framefork.schema.dump.internal.mysql.MySqlLoader}, at {@link System.Logger.Level#WARNING}. Only the MySQL loader warns. The listener
+     * runs on the thread of the load; an exception it throws ends the load.
+     */
+    public Consumer<LoadWarning> warnings()
+    {
+        return warnings;
+    }
+
+    /**
      * Whether the options select the object: it matches one of the {@link #includes()}, or there are none, and none of the {@link #excludes()}. Schemas are
      * not subject to the patterns: the loader reads the ones {@link #schemas()} names.
      *
@@ -148,13 +163,14 @@ public final class LoadOptions
             && kinds.equals(that.kinds)
             && unreadableDefinitions == that.unreadableDefinitions
             && dependencies == that.dependencies
-            && generatedInvisiblePrimaryKeys == that.generatedInvisiblePrimaryKeys;
+            && generatedInvisiblePrimaryKeys == that.generatedInvisiblePrimaryKeys
+            && warnings.equals(that.warnings);
     }
 
     @Override
     public int hashCode()
     {
-        return Objects.hash(schemas, includes, excludes, extensionObjects, kinds, unreadableDefinitions, dependencies, generatedInvisiblePrimaryKeys);
+        return Objects.hash(schemas, includes, excludes, extensionObjects, kinds, unreadableDefinitions, dependencies, generatedInvisiblePrimaryKeys, warnings);
     }
 
     @Override
@@ -162,6 +178,22 @@ public final class LoadOptions
     {
         return "LoadOptions[schemas=" + schemas + ", includes=" + includes + ", excludes=" + excludes + ", extensionObjects=" + extensionObjects + ", kinds="
             + kinds + ", unreadableDefinitions=" + unreadableDefinitions + ", dependencies=" + dependencies + ", generatedInvisiblePrimaryKeys=" + generatedInvisiblePrimaryKeys + "]";
+    }
+
+    /**
+     * Logs each warning's message at {@link System.Logger.Level#WARNING} to the {@link System.Logger} named
+     * {@code org.framefork.schema.dump.internal.mysql.MySqlLoader}, as the MySQL loader did before it took a listener; only the MySQL loader warns. One
+     * instance, so the default options stay equal.
+     */
+    private enum LogWarnings implements Consumer<LoadWarning>
+    {
+        INSTANCE;
+
+        @Override
+        public void accept(LoadWarning warning)
+        {
+            System.getLogger(MySqlLoader.class.getName()).log(System.Logger.Level.WARNING, warning.message());
+        }
     }
 
     /** Builds {@link LoadOptions}. */
@@ -176,6 +208,7 @@ public final class LoadOptions
         private UnreadableDefinitionMode unreadableDefinitions = UnreadableDefinitionMode.FAIL;
         private DependencyLoadMode dependencies = DependencyLoadMode.LOAD;
         private GeneratedInvisiblePrimaryKeyMode generatedInvisiblePrimaryKeys = GeneratedInvisiblePrimaryKeyMode.SERVER;
+        private Consumer<LoadWarning> warnings = LogWarnings.INSTANCE;
 
         private Builder()
         {
@@ -274,6 +307,13 @@ public final class LoadOptions
         public Builder generatedInvisiblePrimaryKeys(GeneratedInvisiblePrimaryKeyMode mode)
         {
             this.generatedInvisiblePrimaryKeys = Objects.requireNonNull(mode, "mode");
+            return this;
+        }
+
+        /** Replaces the listener of the warnings, which logs them by default, see {@link LoadOptions#warnings()}. */
+        public Builder warnings(Consumer<LoadWarning> listener)
+        {
+            this.warnings = Objects.requireNonNull(listener, "listener");
             return this;
         }
 
