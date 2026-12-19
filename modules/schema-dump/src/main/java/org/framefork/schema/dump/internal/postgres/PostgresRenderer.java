@@ -444,9 +444,26 @@ public final class PostgresRenderer
         List<String> result = new ArrayList<>(List.of("SET check_function_bodies = off", "SET client_min_messages = warning"));
         String searchPath = model.searchPath();
         if (searchPath != null) {
-            result.add("SET search_path = " + (searchPath.isBlank() ? "''" : searchPath));
+            result.add("SET search_path = " + searchPath(searchPath));
         }
         return result;
+    }
+
+    /**
+     * The {@code search_path} as {@code SET} takes it: each name as {@code quote_ident} writes it, and an empty one, which PostgreSQL prints as {@code ""}
+     * after {@code SET search_path = ''}, as the empty string {@code ''}, which psql takes. A value that a session got other than through {@code SET}, such as
+     * through {@code set_config} or a connection parameter, may hold a name that the file could not state bare, such as {@code my-app} or one with a
+     * {@code ;}; it is quoted too. A value that {@code SET} wrote, such as {@code "$user", public}, stays as it is.
+     *
+     * @throws SchemaRenderException when the value is not a list of names, which PostgreSQL would not have taken
+     */
+    static String searchPath(String searchPath)
+    {
+        List<String> names = PostgresIdentifiers.split(searchPath);
+        if (names == null) {
+            throw new SchemaRenderException("The search_path of the model is not a list of names: " + searchPath);
+        }
+        return names.isEmpty() ? "''" : names.stream().map(name -> name.isEmpty() ? "''" : PostgresIdentifiers.quote(name)).collect(Collectors.joining(", "));
     }
 
     /** The object without the annotation lines above it, but for the column annotations. */

@@ -456,6 +456,23 @@ class PostgresRendererTest
             """);
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app")), ""), RenderOptions.defaults()))
             .contains("SET search_path = '';");
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app")), "\"\""), RenderOptions.defaults()))
+            .contains("SET search_path = '';");
+        assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(schema("app")), "\"\", public"), RenderOptions.defaults()))
+            .contains("SET search_path = '', public;");
+        // Each name as quote_ident writes it: what SET wrote stays as it is; what set_config or a connection parameter set is quoted where it needs to be.
+        assertThat(PostgresRenderer.searchPath("public, \"\"")).isEqualTo("public, ''");
+        assertThat(PostgresRenderer.searchPath("\"a,\"\"b\", \"\", \"$user\"")).isEqualTo("\"a,\"\"b\", '', \"$user\"");
+        assertThat(PostgresRenderer.searchPath("\"a,\"\"b\",public")).isEqualTo("\"a,\"\"b\", public");
+        assertThat(PostgresRenderer.searchPath("my-app")).isEqualTo("\"my-app\"");
+        assertThat(PostgresRenderer.searchPath("$user, public")).isEqualTo("\"$user\", public");
+        assertThat(PostgresRenderer.searchPath("app;DROP/**/TABLE/**/x")).isEqualTo("\"app;drop/**/table/**/x\"");
+        assertThat(PostgresRenderer.searchPath(" App ,\t\"App\" , ab\"c")).isEqualTo("app, \"App\", \"ab\"\"c\"");
+        assertThat(PostgresRenderer.searchPath("select, schema, _x1, 1x, \"user\"")).isEqualTo("\"select\", schema, _x1, \"1x\", \"user\"");
+        assertThat(PostgresRenderer.searchPath("  ")).isEqualTo("''");
+        for (String invalid : List.of("a b", "a,", "a,,b", "\"a", ",a")) {
+            assertThatThrownBy(() -> PostgresRenderer.searchPath(invalid)).as(invalid).isInstanceOf(SchemaRenderException.class);
+        }
         assertThat(SchemaRenderer.render(new SchemaModel(Dialect.POSTGRESQL, List.of("app"), List.of(), "public"), RenderOptions.defaults())).isEmpty();
     }
 

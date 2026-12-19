@@ -14,6 +14,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -153,6 +154,8 @@ abstract class PostgresGoldenSuite
             cases.add(new Case(fixture, "schema-dump-defaults", LoadOptions.builder().schemas(schemas(fixture)).build(), RenderOptions.defaults(), null));
         }
         cases.add(new Case("owners-and-grants", "schema-dump-access", LoadOptions.builder().schemas(schemas("owners-and-grants")).build(), WITH_ACCESS, null));
+        // The driver sets the schema as SET search_path TO '<schema>', so the empty one is the session of SET search_path = ''.
+        cases.add(new Case("sequences", "schema-dump-defaults_empty-search-path", LoadOptions.builder().schemas(schemas("sequences")).build(), RenderOptions.defaults(), ""));
         cases.add(new Case("sequences", "connection-schema-app-reporting", LoadOptions.builder().kinds(JOOQ_KINDS).unreadableDefinitions(UnreadableDefinitionMode.SIGNATURES).build(),
             Modes.SIGNATURES.render(), "app_reporting"));
         return cases;
@@ -633,6 +636,135 @@ abstract class PostgresGoldenSuite
              ResultSet rows = statement.executeQuery("INSERT INTO app.vborrower DEFAULT VALUES RETURNING x")) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getInt(1)).isEqualTo(1);
+        }
+    }
+
+    /**
+     * A session that ran {@code SET search_path = ''}, which PostgreSQL then prints as {@code ""}, gives a file that starts with
+     * {@code SET search_path = ''}, loads with {@code psql} into an empty database, and renders the same from there in such a session.
+     */
+    @Test
+    void aFileOfASessionWithAnEmptySearchPathLoads() throws Exception
+    {
+        LoadOptions load = LoadOptions.builder().schemas(schemas("sequences")).build();
+        String rendered;
+        try (Connection connection = connection("sequences")) {
+            assertThat(emptySearchPath(connection)).isEqualTo("\"\"");
+            rendered = SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+        }
+        assertThat(rendered).contains("\nSET search_path = '';\n").doesNotContain("SET search_path = \"\"");
+        assertThat(rendered).isEqualTo(dump(cases().stream().filter(each -> each.optionsId().equals("schema-dump-defaults_empty-search-path")).findFirst().orElseThrow()));
+
+        try (Connection connection = DriverManager.getConnection(target.getJdbcUrl(), target.getUsername(), target.getPassword());
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE DATABASE \"sequences-empty-search-path\"");
+        }
+        apply("sequences-empty-search-path", "sequences-empty-search-path", rendered);
+        try (Connection connection = targetConnection("sequences-empty-search-path")) {
+            emptySearchPath(connection);
+            assertThat(SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults())).isEqualTo(rendered);
+        }
+    }
+
+    /**
+     * A session that ran {@code SET search_path = '', public}, which PostgreSQL then prints as {@code "", public}, gives a file that starts with
+     * {@code SET search_path = '', public}, which {@code psql} takes and which sets the same {@code search_path}, and the file loads into an empty database.
+     */
+    @Test
+    void aFileOfASessionWithAnEmptyElementInItsSearchPathLoads() throws Exception
+    {
+        LoadOptions load = LoadOptions.builder().schemas(schemas("sequences")).build();
+        String rendered;
+        try (Connection connection = connection("sequences")) {
+            assertThat(searchPath(connection, "'', public")).isEqualTo("\"\", public");
+            rendered = SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+        }
+        assertThat(rendered).contains("\nSET search_path = '', public;\n");
+
+        assertThat(searchPathAfterPsql("sequences-empty-search-path-element", rendered)).isEqualTo("\"\", public");
+        try (Connection connection = targetConnection("sequences-empty-search-path-element")) {
+            searchPath(connection, "'', public");
+            assertThat(SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults())).isEqualTo(rendered);
+        }
+    }
+
+    /**
+     * A {@code search_path} that the session got other than through {@code SET}, which PostgreSQL prints as it was given, gives a file whose {@code SET}
+     * names each schema as {@code quote_ident} does, which psql takes, which sets the same schemas, and which cannot run a statement of its own: from the
+     * connection parameter {@code currentSchema}, from {@code set_config} with {@code $user} bare or with a {@code ;} in a name, and every keyword.
+     */
+    @Test
+    void aFileOfASessionWithASearchPathFromOutsideSetLoads() throws Exception
+    {
+        LoadOptions load = LoadOptions.builder().schemas(schemas("sequences")).build();
+        String rendered;
+        try (Connection connection = DriverManager.getConnection(url("sequences") + "&currentSchema=my-app", container.getUsername(), container.getPassword());
+             Statement statement = connection.createStatement(); ResultSet rows = statement.executeQuery("SELECT current_setting('search_path')")) {
+            rows.next();
+            assertThat(rows.getString(1)).isEqualTo("my-app");
+            rendered = SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+        }
+        assertThat(rendered).contains("\nSET search_path = \"my-app\";\n");
+        assertThat(searchPathAfterPsql("search-path-current-schema", rendered)).isEqualTo("\"my-app\"");
+
+        Map<String, String> configs = new LinkedHashMap<>();
+        configs.put("$user, public", "\"$user\", public");
+        configs.put("app;DROP/**/TABLE/**/x", "\"app;drop/**/table/**/x\"");
+        int database = 0;
+        for (Map.Entry<String, String> config : configs.entrySet()) {
+            try (Connection connection = connection("sequences"); PreparedStatement statement = connection.prepareStatement("SELECT set_config('search_path', ?, false)")) {
+                statement.setString(1, config.getKey());
+                statement.execute();
+                rendered = SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+            }
+            assertThat(rendered).as(config.getKey()).contains("\nSET search_path = " + config.getValue() + ";\n");
+            assertThat(searchPathAfterPsql("search-path-set-config-" + database++, rendered)).as(config.getKey()).isEqualTo(config.getValue());
+        }
+
+        // Every keyword as a schema name, as quote_ident of this server writes it; SET writes the search_path the same way.
+        String keywords;
+        try (Connection connection = connection("sequences"); Statement statement = connection.createStatement()) {
+            try (ResultSet rows = statement.executeQuery("SELECT set_config('search_path', string_agg(quote_ident(word), ', ' ORDER BY word), false) FROM pg_get_keywords()")) {
+                rows.next();
+                keywords = rows.getString(1);
+            }
+            rendered = SchemaRenderer.render(SchemaLoader.load(connection, load), RenderOptions.defaults());
+        }
+        assertThat(rendered.lines().filter(line -> line.startsWith("SET search_path = ")).toList()).containsExactly("SET search_path = " + keywords + ";");
+        assertThat(searchPathAfterPsql("search-path-keywords", rendered)).isEqualTo(keywords);
+    }
+
+    /** Applies the file with {@code psql} to a new database of the target server, and gives the {@code search_path} that the file leaves in that session. */
+    private String searchPathAfterPsql(String database, String file) throws Exception
+    {
+        try (Connection connection = DriverManager.getConnection(target.getJdbcUrl(), target.getUsername(), target.getPassword());
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE DATABASE \"" + database + "\"");
+        }
+        // The file's own SET, followed by a query of the setting it leaves, in one psql session.
+        String path = "/tmp/" + database + ".sql";
+        target.copyFileToContainer(Transferable.of(file + "\nSELECT current_setting('search_path');\n"), path);
+        Container.ExecResult applied = target.execInContainer("psql", "--username", target.getUsername(), "--dbname", database, "--no-psqlrc", "--quiet", "--tuples-only",
+            "--no-align", "--set", "ON_ERROR_STOP=1", "--file", path);
+        assertThat(applied.getExitCode()).as("psql of " + database + ":\n" + applied.getStderr() + "\n" + applied.getStdout()).isZero();
+        return applied.getStdout().strip();
+    }
+
+    /** Runs {@code SET search_path = ''} and gives the {@code search_path} as PostgreSQL prints it then. */
+    private static String emptySearchPath(Connection connection) throws SQLException
+    {
+        return searchPath(connection, "''");
+    }
+
+    /** Runs {@code SET search_path = <value>} and gives the {@code search_path} as PostgreSQL prints it then. */
+    private static String searchPath(Connection connection, String value) throws SQLException
+    {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("SET search_path = " + value);
+            try (ResultSet rows = statement.executeQuery("SELECT current_setting('search_path')")) {
+                rows.next();
+                return rows.getString(1);
+            }
         }
     }
 
